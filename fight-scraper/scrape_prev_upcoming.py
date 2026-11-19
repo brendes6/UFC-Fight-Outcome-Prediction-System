@@ -812,6 +812,10 @@ def scrape_previous_fights():
                 lambda name, field=field: fight_totals_by_fighter.get(name, {}).get(field)
             )
 
+    # Both fighters' detail records describe the same bout duration; persist
+    # it in the shared ufc_master column used by point-in-time features.
+    df["MatchFightTime"] = df["RedMatchFightTime"].combine_first(df["BlueMatchFightTime"])
+
     df['Winner'] = winner_list
     df['BlueCurrentWinStreak'] = blue_fighter_win_streak
     df['BlueCurrentLoseStreak'] = blue_fighter_lose_streak
@@ -1057,7 +1061,7 @@ def scrape_upcoming_fights():
     df["blue_tag"] = blue_tags
 
     # The event-detail table exposes the same matchup context as completed
-    # events. Keep it with each upcoming row so pit-v2 sees title/round/division
+    # events. Keep it with each upcoming row so pit-v3 sees title/round/division
     # context at serving time instead of silently defaulting every bout to a
     # non-title three-round fight.
     context_cells = bs.find_all(

@@ -7,3 +7,17 @@ mlflow.db
 *.onnx
 *.onnx.data
 scaler_params.json
+.venv/
+bundles/
+*.csv
+*_results/
+evaluate_*.py
+explore_*.py
+compare_*.py
+sweep_*.py
+*_context*.py
+*contract_features.py
+raw_finish_features.py
+finish_context_features.py
+inspect_predictions.py
+test_*.py

@@ -201,6 +201,9 @@ db/__pycache__/
 # MLflow local experiment tracking + generated training artifacts
 mlruns/
 scaler_params.json
+mlflow-retraining/bundles/
 
 # Load-test scratch dir (natively-run backend downloads models here)
 loadtest/.run/
+
+TODO_ME.md

@@ -9,7 +9,7 @@ train on both.
 """
 
 import numpy as np
-from pit_features import FINAL_FEATURES
+from feature_contract import FINAL_FEATURES
 
 # Label mapping when corners swap:
 # RedKO(0)<->BlueKO(3), RedSub(1)<->BlueSub(4), RedDec(2)<->BlueDec(5)

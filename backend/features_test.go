@@ -18,7 +18,7 @@ func identityMeta() *ScalerMetadata {
 	return &ScalerMetadata{FeatureVersion: featureVersion, Means: means, Stds: stds, SavedOrder: finalFeatures}
 }
 
-func TestCalculateFeaturesV2Context(t *testing.T) {
+func TestCalculateFeaturesV3Context(t *testing.T) {
 	red := &Fighter{
 		WeightLbs: 155, WeightClass: "Lightweight Bout", Stance: "Orthodox",
 		LastFightDate: "2024-01-01", Gender: "MALE",
@@ -39,6 +39,33 @@ func TestCalculateFeaturesV2Context(t *testing.T) {
 		"RedDaysSinceLastFight": 60, "BlueDaysSinceLastFight": 29,
 		"IsTitleBout": 1, "NumberOfRounds": 5, "IsFiveRoundBout": 1,
 		"IsLightweight": 1, "OppositeStance": 1, "IsMaleBout": 1,
+	}
+	for name, want := range checks {
+		if got := featureValue(t, feats, name); math.Abs(got-want) > 1e-5 {
+			t.Errorf("%s: want %v, got %v", name, want, got)
+		}
+	}
+}
+
+func TestCalculateFeaturesV3FinishHistory(t *testing.T) {
+	red := &Fighter{
+		KDLandedPer15: 3, KDAbsorbedPer15: 1,
+		RecentKDLandedPer15: 6, RecentKDAbsorbedPer15: 2,
+		KDHistoryFights: 4, ControlForShare: 0.3,
+		ControlAgainstShare: 0.1, RecentControlForShare: 0.4,
+		RecentControlAgainstShare: 0.2, ControlHistoryFights: 4,
+	}
+	blue := &Fighter{KDLandedPer15: 2, ControlForShare: 0.15, KDHistoryFights: 2}
+	feats := calculateFeatures(red, blue, identityMeta())
+	checks := map[string]float64{
+		"RedKDLandedPer15": 3, "BlueKDLandedPer15": 2,
+		"RedRecentKDLandedPer15": 6, "RedKDAbsorbedPer15": 1,
+		"RedRecentKDAbsorbedPer15": 2, "RedKDHistoryFights": 4,
+		"BlueKDHistoryFights": 2, "RedControlForShare": 0.3,
+		"BlueControlForShare": 0.15, "RedControlAgainstShare": 0.1,
+		"RedRecentControlForShare":     0.4,
+		"RedRecentControlAgainstShare": 0.2,
+		"RedControlHistoryFights":      4,
 	}
 	for name, want := range checks {
 		if got := featureValue(t, feats, name); math.Abs(got-want) > 1e-5 {

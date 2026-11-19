@@ -10,14 +10,9 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
 from sklearn.preprocessing import StandardScaler
-import xgboost as xgb
 import db
 from sqlalchemy import text
-from augment import FINAL_FEATURES, swap_augment
-import pit_features
-
-if FINAL_FEATURES != pit_features.FINAL_FEATURES:
-    raise RuntimeError("model and point-in-time feature contracts are out of sync")
+from feature_contract import FEATURE_VERSION, FINAL_FEATURES, validate_features
 from datetime import date
 
 
@@ -88,8 +83,8 @@ class NN(nn.Module):
         x = self.fc5(x)
         return x
 
-# Final feature list and the red/blue swap-augmentation logic live in augment.py
-# (numpy-only) so they can be unit-tested without the full training stack.
+# Feature order lives in feature_contract.py; optional corner-swap logic lives
+# in augment.py so it can be tested without the full training stack.
 
 
 def scaler_to_metadata(scaler):
@@ -97,7 +92,7 @@ def scaler_to_metadata(scaler):
     means = scaler.mean_.tolist()
     stds = scaler.scale_.tolist()
     return {
-        "feature_version": pit_features.FEATURE_VERSION,
+        "feature_version": FEATURE_VERSION,
         "means": {name: val for name, val in zip(FINAL_FEATURES, means)},
         "stds": {name: val for name, val in zip(FINAL_FEATURES, stds)},
         "saved_order": FINAL_FEATURES
@@ -105,29 +100,15 @@ def scaler_to_metadata(scaler):
 
 
 def clean_up_data(df: pd.DataFrame) -> pd.DataFrame:
-    """Build the canonical pre-event feature snapshots from raw bouts."""
-    if set(FINAL_FEATURES).issubset(df.columns):
-        if "feature_version" not in df.columns:
-            raise ValueError(
-                "precomputed training features are missing feature_version"
-            )
-        if df["feature_version"].isna().any():
-            raise ValueError("precomputed training features contain null feature_version")
-        versions = set(df["feature_version"].unique())
-        if versions != {pit_features.FEATURE_VERSION}:
-            raise ValueError(
-                "training data contains unsupported feature versions: "
-                f"{sorted(versions)}; expected {pit_features.FEATURE_VERSION}"
-            )
-        return df.copy()
-    return pit_features.build_point_in_time_features(df)
+    """Validate the canonical pre-event snapshots from fight_features."""
+    return validate_features(df)
 
 def load_data() -> pd.DataFrame:
     """Load the versioned, leakage-safe training table."""
     return db.read_table("fight_features")
 
 def clean_and_scale(data):
-    """Clean, augment, and scale data with temporal split and corner debiasing."""
+    """Legacy 80/20 temporal split; the v3 release job owns its own split."""
 
     clean_df = clean_up_data(data)
 
@@ -160,11 +141,9 @@ def clean_and_scale(data):
     X_train_raw, X_val_raw = X.values[train_mask], X.values[val_mask]
     y_train_raw, y_val_raw = y[train_mask], y[val_mask]
 
-    # Red/blue swap augmentation on training data only
-    # Doubles training data and removes corner bias
-    X_train_aug, y_train_aug = swap_augment(X_train_raw, y_train_raw)
+    X_train_aug, y_train_aug = X_train_raw, y_train_raw
 
-    # Fit scaler on augmented training data, apply to both sets
+    # Fit the scaler on the fitting period only.
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train_aug)
     X_val_scaled = scaler.transform(X_val_raw)
@@ -195,11 +174,15 @@ def mixup_criterion(criterion, pred, y_a, y_b, lam):
     return lam * criterion(pred, y_a) + (1 - lam) * criterion(pred, y_b)
 
 
-def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
+def train_model(
+    X_train, y_train, X_val, y_val, seed=TRAINING_SEED,
+    mixup_alpha=0.2, label_smoothing=0.1, verbose=True, output_size=6,
+    class_weights=None, validation_label_smoothing=None,
+):
     """Train and return a neural network model"""
 
     seed_everything(seed)
-    model = NN(X_train.shape[1], 6)
+    model = NN(X_train.shape[1], output_size)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model.to(device)
@@ -219,6 +202,8 @@ def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
         batch_size=batch_size,
         shuffle=True,
         generator=generator,
+        # BatchNorm cannot train on a final batch containing one row.
+        drop_last=len(train_dataset) % batch_size == 1,
     )
     
     # If we have validation data, load it
@@ -227,7 +212,15 @@ def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
         val_loader = DataLoader(dataset=val_dataset, batch_size=batch_size)
     
     # Initialize loss function and optimizer
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
+    weight_tensor = (None if class_weights is None else torch.as_tensor(
+        class_weights, dtype=torch.float32, device=device,
+    ))
+    criterion = nn.CrossEntropyLoss(weight=weight_tensor, label_smoothing=label_smoothing)
+    validation_criterion = (
+        criterion if validation_label_smoothing is None else nn.CrossEntropyLoss(
+            weight=weight_tensor, label_smoothing=validation_label_smoothing,
+        )
+    )
     optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=30, T_mult=2)
 
@@ -245,10 +238,8 @@ def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
         # Iterate through the training data
         for batch_X, batch_y in train_loader:
             batch_X, batch_y = batch_X.to(device), batch_y.to(device)
-            
-            # Mixup: blend random pairs of samples to create synthetic training data
-            # This smooths decision boundaries and reduces overfitting
-            mixed_X, y_a, y_b, lam = mixup_data(batch_X, batch_y)
+
+            mixed_X, y_a, y_b, lam = mixup_data(batch_X, batch_y, alpha=mixup_alpha)
             
             optimizer.zero_grad()
             outputs = model(mixed_X)
@@ -272,7 +263,7 @@ def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
                 for batch_X, batch_y in val_loader:
                     batch_X, batch_y = batch_X.to(device), batch_y.to(device)
                     outputs = model(batch_X)
-                    loss = criterion(outputs, batch_y)
+                    loss = validation_criterion(outputs, batch_y)
                     val_loss += loss.item()
                     _, predicted = torch.max(outputs, 1)
                     total += batch_y.size(0)
@@ -285,7 +276,8 @@ def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
             scheduler.step(epoch + 1)
             
             current_lr = optimizer.param_groups[0]['lr']
-            print(f"Epoch {epoch+1}/{num_epochs}, Loss: {running_loss/len(train_loader):.4f}, Val Loss: {avg_val_loss:.4f}, Val Accuracy: {val_acc:.2f}%, LR: {current_lr:.6f}")
+            if verbose:
+                print(f"Epoch {epoch+1}/{num_epochs}, Loss: {running_loss/len(train_loader):.4f}, Val Loss: {avg_val_loss:.4f}, Val Accuracy: {val_acc:.2f}%, LR: {current_lr:.6f}")
             
             # Early stopping based on val loss (more stable than accuracy)
             if avg_val_loss < best_val_loss:
@@ -300,26 +292,31 @@ def train_model(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
             else:
                 counter += 1
                 if counter >= patience:
-                    print(f"Early stopping triggered at epoch {epoch+1}")
+                    if verbose:
+                        print(f"Early stopping triggered at epoch {epoch+1}")
                     break
         else:
-            print(f"Epoch {epoch+1}/{num_epochs}, Loss: {running_loss/len(train_loader):.4f}")
+            if verbose:
+                print(f"Epoch {epoch+1}/{num_epochs}, Loss: {running_loss/len(train_loader):.4f}")
 
     # Restore the best checkpoint both after early stopping and after a run
     # that reaches the epoch cap without exhausting patience.
     if best_model_state is not None:
         model.load_state_dict(best_model_state)
-        print(f"Restored best model (val_loss: {best_val_loss:.4f})")
+        if verbose:
+            print(f"Restored best model (val_loss: {best_val_loss:.4f})")
 
     return model, best_val_loss
 
 
-def train_xgboost(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
+def train_xgboost(X_train, y_train, X_val, y_val, seed=TRAINING_SEED, sample_weight=None):
     """Train and return an XGBoost classifier.
     
     XGBoost learns step-function decision boundaries that complement 
     the NN's smooth surfaces, giving real ensemble diversity.
     """
+    import xgboost as xgb  # Optional dependency for historical comparisons.
+
     xgb_model = xgb.XGBClassifier(
         n_estimators=400,
         max_depth=6,
@@ -335,10 +332,12 @@ def train_xgboost(X_train, y_train, X_val, y_val, seed=TRAINING_SEED):
         early_stopping_rounds=20,
         random_state=seed,
         verbosity=0,
+        n_jobs=1,
     )
 
     xgb_model.fit(
         X_train, y_train,
+        sample_weight=sample_weight,
         eval_set=[(X_val, y_val)],
         verbose=False
     )
@@ -386,8 +385,11 @@ def export_xgb_to_onnx(xgb_model, path):
     from onnxmltools.convert.common.data_types import FloatTensorType
 
     initial_type = [('input', FloatTensorType([None, len(FINAL_FEATURES)]))]
+    # sklearn's predict_proba uses best_iteration after early stopping, while
+    # converting the full Booster would include its later, worse rounds.
+    booster = xgb_model.get_booster()[:xgb_model.best_iteration + 1]
     onnx_model = onnxmltools.convert_xgboost(
-        xgb_model.get_booster(),
+        booster,
         initial_types=initial_type,
         target_opset=12
     )

@@ -15,7 +15,7 @@ from augment import (
 
 def test_feature_schema_has_expected_size():
     # The Go backend and scaler metadata both consume this versioned order.
-    assert len(FINAL_FEATURES) == 123
+    assert len(FINAL_FEATURES) == 143
     assert len(set(FINAL_FEATURES)) == len(FINAL_FEATURES)  # no duplicates
 
 

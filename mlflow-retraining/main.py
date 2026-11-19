@@ -1,183 +1,207 @@
-"""
-main.py: weekly retraining pipeline.
+"""Train and register a four-network pit-v3 candidate.
 
-Retrains the NN + XGBoost models, logs the ensembled accuracy to a persistent
-MLFlow tracking stored backed by our Postgres DB and GCS artifacts. Registers the
-trained ensemble as a new version of the "ufc-fight-predictor" model, and checks
-if it beats current production accuracy via "champion", promoting it if so. Promotion
-is done via the champion alias in MLFlow and the onnx models in GCS are updated.
+Backtest models use separate fitting, early-stop, and scored event blocks. The
+release artifact is refit on newer history; the backtest describes the recipe,
+not the refitted artifact's future accuracy.
 """
 
 import json
-import os
-from datetime import date
-
-import numpy as np
-import pandas as pd
+from pathlib import Path
 
 import mlflow
-from mlflow.tracking import MlflowClient
+import numpy as np
+import pandas as pd
+import torch
+from sklearn.preprocessing import StandardScaler
 
 import mlflow_registry as registry
-from augment import FINAL_FEATURES
 from model_util import (
-    load_data, clean_and_scale, train_model, train_xgboost,
-    export_nn_to_onnx, export_xgb_to_onnx, evaluate_ensemble, ensemble_probs,
-    scaler_to_metadata, get_current_version, update_production_accuracy_in_db,
-    TRAINING_SEED,
+    clean_up_data, export_nn_to_onnx, load_data, scaler_to_metadata, train_model,
 )
-
-EXPERIMENT = "ufc-predictor"
-PROMOTION_MARGIN = 0.005  # candidate must beat the champion by this much to win
-PROMOTION_ENABLED = os.environ.get("ENABLE_MODEL_PROMOTION", "false").lower() in {
-    "1", "true", "yes"
-}
+from feature_contract import FEATURE_VERSION, FINAL_FEATURES
 
 
-def onnx_serving_probs(nn_path, xgb_path, scaler_dict, raw):
-    """Reproduce the production serving computation directly from the ONNX files.
+SEEDS = (7, 42, 43, 44)
 
-    Independent of the registered pyfunc wrapper: scales raw features with the
-    saved scaler, softmaxes the NN logits, averages with XGBoost probabilities.
-    Used to prove the registered model == the artifacts synced to production.
-    """
+
+def prepare_frame(data):
+    frame = clean_up_data(data)
+    frame = frame[frame["categorical_outcome"].notna()].copy()
+    frame["event_date"] = pd.to_datetime(frame["event_date"], format="mixed")
+    frame = frame.sort_values(["event_date", "FightTag"], kind="mergesort")
+    X = frame[FINAL_FEATURES].to_numpy(dtype=np.float64)
+    if not np.isfinite(X).all():
+        raise ValueError("pit-v3 contains nonfinite training features")
+    y = frame["categorical_outcome"].astype(int).to_numpy()
+    if not np.isin(y, np.arange(6)).all():
+        raise ValueError("unsupported six-class outcome label")
+    return frame.reset_index(drop=True), X, y
+
+
+def event_split(frame, fit_fraction, stop_fraction):
+    dates = np.sort(frame["event_date"].unique())
+    if len(dates) < 20 or fit_fraction + stop_fraction >= 1:
+        raise ValueError("invalid event split")
+    fit_end = dates[int(len(dates) * fit_fraction)]
+    stop_end = dates[int(len(dates) * (fit_fraction + stop_fraction))]
+    event_date = frame["event_date"].to_numpy()
+    fit = np.flatnonzero(event_date < fit_end)
+    stop = np.flatnonzero((event_date >= fit_end) & (event_date < stop_end))
+    scored = np.flatnonzero(event_date >= stop_end)
+    if not all(len(part) for part in (fit, stop, scored)):
+        raise ValueError("event split has an empty block")
+    return fit, stop, scored
+
+
+def release_split(frame, fit_fraction=0.90):
+    dates = np.sort(frame["event_date"].unique())
+    cutoff = dates[int(len(dates) * fit_fraction)]
+    event_date = frame["event_date"].to_numpy()
+    return np.flatnonzero(event_date < cutoff), np.flatnonzero(event_date >= cutoff)
+
+
+def train_models(X, y, fit, stop):
+    scaler = StandardScaler().fit(X[fit])
+    X_fit, X_stop = scaler.transform(X[fit]), scaler.transform(X[stop])
+    models = []
+    for seed in SEEDS:
+        print(f"Training NN seed {seed}", flush=True)
+        nn, nn_loss = train_model(
+            X_fit, y[fit], X_stop, y[stop], seed=seed, verbose=False,
+        )
+        models.append((seed, nn, nn_loss))
+    return scaler, models
+
+
+def average_probs(models, X_scaled):
+    result = np.zeros((len(X_scaled), 6), dtype=np.float64)
+    for _, nn, _ in models:
+        nn.eval()
+        device = next(nn.parameters()).device
+        with torch.no_grad():
+            logits = nn(torch.as_tensor(X_scaled, dtype=torch.float32, device=device))
+            result += torch.softmax(logits, dim=1).cpu().numpy() / len(models)
+    return result
+
+
+def metrics(p, y):
+    red = p[:, :3].sum(axis=1)
+    return {
+        "winner_accuracy": float(np.mean((red >= 0.5) == (y < 3))),
+        "outcome_accuracy": float(np.mean(p.argmax(axis=1) == y)),
+        "outcome_log_loss": float(-np.mean(np.log(np.clip(p[np.arange(len(y)), y], 1e-12, 1)))),
+        "decision_pick_rate": float(np.mean(p.argmax(axis=1) % 3 == 2)),
+        "mean_decision_probability": float(np.mean(p[:, 2] + p[:, 5])),
+        "actual_decision_rate": float(np.mean(y % 3 == 2)),
+    }
+
+
+def write_bundle(output, version, scaler, models, source_date):
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    specs = []
+    for seed, nn, _ in models:
+        name = f"nn_seed{seed}.onnx"
+        export_nn_to_onnx(nn, str(output / name))
+        specs.append({
+            "file": name, "kind": "nn", "seed": seed,
+            "weight": 1.0 / len(models),
+        })
+    scaler_meta = scaler_to_metadata(scaler)
+    (output / "scaler_params.json").write_text(json.dumps(scaler_meta, indent=2) + "\n")
+    manifest = {
+        "version": version,
+        "feature_version": FEATURE_VERSION,
+        "saved_order": FINAL_FEATURES,
+        "source_latest_event_date": str(source_date.date()),
+        "models": specs,
+    }
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest, scaler_meta
+
+
+def onnx_bundle_probs(output, manifest, scaler_meta, raw):
     import onnxruntime as ort
 
-    order = scaler_dict["saved_order"]
-    mean = np.array([scaler_dict["means"][n] for n in order], dtype=np.float32)
-    std = np.array([scaler_dict["stds"][n] for n in order], dtype=np.float32)
-    scaled = ((np.asarray(raw, dtype=np.float32) - mean) / std).astype(np.float32)
-
-    nn = ort.InferenceSession(nn_path, providers=["CPUExecutionProvider"])
-    xgb = ort.InferenceSession(xgb_path, providers=["CPUExecutionProvider"])
-    logits = np.asarray(nn.run(None, {nn.get_inputs()[0].name: scaled})[0])
-    z = logits - logits.max(axis=1, keepdims=True)
-    e = np.exp(z)
-    nn_p = e / e.sum(axis=1, keepdims=True)
-    outs = xgb.run(None, {xgb.get_inputs()[0].name: scaled})
-    xgb_p = next(
-        (np.asarray(o, dtype=np.float32) for o in outs
-         if np.asarray(o).ndim == 2 and np.asarray(o).shape[1] == 6),
-        np.asarray(outs[-1], dtype=np.float32),
-    )
-    return (nn_p + xgb_p) / 2.0
+    order = manifest["saved_order"]
+    means = np.array([scaler_meta["means"][name] for name in order], dtype=np.float64)
+    stds = np.array([scaler_meta["stds"][name] for name in order], dtype=np.float64)
+    scaled = ((np.asarray(raw, dtype=np.float64) - means) / stds).astype(np.float32)
+    result = np.zeros((len(scaled), 6), dtype=np.float32)
+    for spec in manifest["models"]:
+        session = ort.InferenceSession(str(Path(output) / spec["file"]), providers=["CPUExecutionProvider"])
+        outputs = session.run(None, {session.get_inputs()[0].name: scaled})
+        logits = np.asarray(outputs[0], dtype=np.float32)
+        logits -= logits.max(axis=1, keepdims=True)
+        p = np.exp(logits)
+        p /= p.sum(axis=1, keepdims=True)
+        result += float(spec["weight"]) * p
+    return result
 
 
-# Point MLflow at the persistent store (Postgres + GCS in prod; local SQLite
-# fallback for offline dev) and make sure the experiment exists.
-tracking_uri = registry.configure_tracking(EXPERIMENT)
-print(f"MLflow tracking: {tracking_uri}")
+def main():
+    registry.configure_tracking("ufc-predictor")
+    frame, X, y = prepare_frame(load_data())
+    fit, stop, scored = event_split(frame, 0.70, 0.15)
+    with mlflow.start_run(run_name=f"pit-v3-{frame.event_date.max().date()}") as run:
+        mlflow.log_params({
+            "feature_version": FEATURE_VERSION,
+            "feature_count": len(FINAL_FEATURES),
+            "seeds": ",".join(map(str, SEEDS)),
+            "ensemble": "equal_weight_four_nn",
+            "augmentation": "none",
+            "fit_rows": len(fit), "stop_rows": len(stop), "scored_rows": len(scored),
+            "scored_from": str(frame.iloc[scored].event_date.min().date()),
+        })
+        evaluation_scaler, evaluation_models = train_models(X, y, fit, stop)
+        p = average_probs(evaluation_models, evaluation_scaler.transform(X[scored]).astype(np.float32))
+        eligible = ((frame.iloc[scored]["RedExperience"] > 0)
+                    & (frame.iloc[scored]["BlueExperience"] > 0)).to_numpy()
+        for population, mask in (("all", np.ones(len(scored), dtype=bool)),
+                                 ("eligible", eligible)):
+            values = metrics(p[mask], y[scored][mask])
+            mlflow.log_metrics({f"backtest_{population}_{key}": value
+                                for key, value in values.items()})
+            print(f"Backtest {population}: {values}", flush=True)
 
-# Load and prepare data
-data = load_data()
-X_train, y_train, X_val, y_val, X_val_raw, scaler = clean_and_scale(data)
-
-with mlflow.start_run(run_name=f"retrain_{date.today()}") as run:
-
-    mlflow.log_params({
-        "training_samples": len(X_train),
-        "validation_samples": len(X_val),
-        "num_features": X_train.shape[1],
-        "training_date": str(date.today()),
-        "split_type": "temporal",
-        "augmentation": "red_blue_swap",
-        "ensemble_type": "nn+xgboost",
-        "feature_version": registry.FEATURE_VERSION,
-        "training_seed": TRAINING_SEED,
-        "promotion_enabled": str(PROMOTION_ENABLED).lower(),
-        # NN params
-        "nn_learning_rate": 0.0005,
-        "nn_batch_size": 64,
-        "nn_weight_decay": 0.01,
-        "nn_label_smoothing": 0.1,
-        "nn_max_epochs": 500,
-        "nn_early_stopping_patience": 15,
-        # XGBoost params
-        "xgb_n_estimators": 400,
-        "xgb_max_depth": 6,
-        "xgb_learning_rate": 0.05,
-        "xgb_subsample": 0.8,
-        "xgb_early_stopping_rounds": 20,
-    })
-
-    # Train both models
-    print("=" * 60, "\nTraining Neural Network...\n", "=" * 60)
-    nn_model, nn_val_loss = train_model(X_train, y_train, X_val, y_val)
-    mlflow.log_metric("nn_val_loss", nn_val_loss)
-
-    print("=" * 60, "\nTraining XGBoost...\n", "=" * 60)
-    xgb_model, xgb_val_loss = train_xgboost(
-        X_train, y_train, X_val, y_val, seed=TRAINING_SEED
-    )
-    mlflow.log_metric("xgb_val_loss", xgb_val_loss)
-
-    # Evaluate heterogeneous ensemble
-    print("=" * 60, "\nEvaluating Ensemble (NN + XGBoost)...\n", "=" * 60)
-    accuracy = evaluate_ensemble(nn_model, xgb_model, X_val, y_val)
-    mlflow.log_metrics({
-        "winner_accuracy": accuracy["winner"],
-        "outcome_accuracy": accuracy["outcome"],
-    })
-
-    # Export models + scaler to ONNX/JSON (used for both artifacts + serving) ──
-    nn_path, xgb_path = "nn_model.onnx", "xgb_model.onnx"
-    export_nn_to_onnx(nn_model, nn_path)
-    export_xgb_to_onnx(xgb_model, xgb_path)
-
-    scaler_dict = scaler_to_metadata(scaler)
-    scaler_path = "scaler_params.json"
-    with open(scaler_path, "w") as f:
-        json.dump(scaler_dict, f)
-
-    # Register the ensemble as a new model version
-    example = pd.DataFrame(X_val_raw[:2], columns=FINAL_FEATURES)
-    version = registry.log_and_register(
-        run.info.run_id, nn_path, xgb_path, scaler_path, accuracy,
-        input_example=example,
-    )
-    print(f"Registered {registry.REGISTERED_MODEL} v{version.version}")
-
-    # Parity check: the registered artifact must reproduce the served computation 
-
-    # The pyfunc bundles the exact ONNX files that get synced to production/, so it
-    # must match an independent recomputation from those files to numerical noise.
-    # (We also record how far the ONNX ensemble drifts from the native trained
-    # models, dominated by XGBoost's ONNX conversion, as an export-fidelity metric.)
-    loaded = mlflow.pyfunc.load_model(f"runs:/{run.info.run_id}/{registry.ARTIFACT_PATH}")
-    sample_raw = X_val_raw[:64]
-    pyfunc_probs = np.asarray(loaded.predict(pd.DataFrame(sample_raw, columns=FINAL_FEATURES)))
-    serving_probs = onnx_serving_probs(nn_path, xgb_path, scaler_dict, sample_raw)
-    native_probs = ensemble_probs(nn_model, xgb_model, scaler.transform(sample_raw))
-
-    serving_diff = float(np.max(np.abs(pyfunc_probs - serving_probs)))
-    native_diff = float(np.max(np.abs(serving_probs - native_probs)))
-    mlflow.log_metric("registry_serving_parity_max_abs_diff", serving_diff)
-    mlflow.log_metric("onnx_vs_native_max_abs_diff", native_diff)
-    print(f"Registry vs serving parity max |Δ|: {serving_diff:.2e}  "
-          f"(ONNX vs native export drift: {native_diff:.2e})")
-    if serving_diff > 1e-5:
-        raise RuntimeError(f"Registered model diverges from the served ONNX artifacts ({serving_diff:.2e})")
-
-    # Registry-gated promotion
-    client = MlflowClient()
-    champion_acc = registry.get_champion_accuracy(client)
-
-    if PROMOTION_ENABLED and accuracy["winner"] > champion_acc + PROMOTION_MARGIN:
-        next_version = get_current_version() + 1
-        registry.promote(
-            client, version.version, accuracy,
-            nn_path, xgb_path, scaler_dict, next_version,
+        # Refit on newer history. The backtest above is not a direct score of
+        # these release artifacts.
+        final_fit, final_stop = release_split(frame)
+        release_scaler, release_models = train_models(X, y, final_fit, final_stop)
+        output = Path("bundles") / run.info.run_id
+        manifest, scaler_meta = write_bundle(
+            output, run.info.run_id, release_scaler, release_models,
+            frame.event_date.max(),
         )
-        update_production_accuracy_in_db(accuracy["winner"], next_version)
-        mlflow.set_tag("promoted", "true")
-        mlflow.set_tag("champion_version", version.version)
-        print(f"Promoted to champion: {champion_acc:.3f} → {accuracy['winner']:.3f} "
-              f"(serving v{next_version})")
-    else:
-        mlflow.set_tag("promoted", "false")
-        if not PROMOTION_ENABLED:
-            mlflow.set_tag("promotion_blocked_reason", "disabled_by_default")
-            print("No promotion: ENABLE_MODEL_PROMOTION is not enabled")
-        else:
-            print(f"No promotion: {accuracy['winner']:.3f} didn't beat "
-                  f"champion {champion_acc:.3f} + {PROMOTION_MARGIN}")
+        sample = X[-min(64, len(X)):]
+        native = average_probs(release_models, release_scaler.transform(sample).astype(np.float32))
+        onnx = onnx_bundle_probs(output, manifest, scaler_meta, sample)
+        export_diff = float(np.max(np.abs(native - onnx)))
+        mlflow.log_metric("onnx_native_max_abs_diff", export_diff)
+        if export_diff > 1e-3:
+            raise RuntimeError(f"ONNX conversion changed probabilities by {export_diff:.6f}")
+
+        eligible_metrics = metrics(p[eligible], y[scored][eligible])
+        accuracy = {
+            "winner": eligible_metrics["winner_accuracy"],
+            "outcome": eligible_metrics["outcome_accuracy"],
+        }
+        version = registry.log_and_register(
+            run.info.run_id, output, manifest, accuracy,
+            input_example=pd.DataFrame(sample[:2], columns=FINAL_FEATURES),
+        )
+        loaded = mlflow.pyfunc.load_model(f"runs:/{run.info.run_id}/{registry.ARTIFACT_PATH}")
+        registry_diff = float(np.max(np.abs(
+            np.asarray(loaded.predict(pd.DataFrame(sample, columns=FINAL_FEATURES))) - onnx
+        )))
+        mlflow.log_metric("registry_onnx_max_abs_diff", registry_diff)
+        if registry_diff > 1e-5:
+            raise RuntimeError(f"registered bundle parity failed: {registry_diff:.6f}")
+
+        mlflow.set_tag("registered_version", version.version)
+        print(f"Registered candidate {version.version}; files in {output}")
+        print(f"Candidate {run.info.run_id} parity max |delta|: {registry_diff:.2e}")
+
+
+if __name__ == "__main__":
+    main()

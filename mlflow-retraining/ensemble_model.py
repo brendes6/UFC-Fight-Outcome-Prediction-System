@@ -20,24 +20,8 @@ def _softmax(logits: np.ndarray) -> np.ndarray:
     return e / e.sum(axis=1, keepdims=True)
 
 
-def _xgb_probs(outputs) -> np.ndarray:
-    """Pick the [N, 6] probability tensor out of the XGBoost ONNX outputs.
-
-    onnxmltools emits [label, probabilities]; with zipmap disabled the second
-    output is a plain float tensor, but we match by shape to be robust.
-    """
-    for out in outputs:
-        arr = np.asarray(out)
-        if arr.ndim == 2 and arr.shape[1] == 6:
-            return arr.astype(np.float32)
-        
-    # Fallback: last output, coerced to 2-D.
-    arr = np.asarray(outputs[-1], dtype=np.float32)
-    return arr.reshape(len(arr), -1)
-
-
 class UFCEnsemble(mlflow.pyfunc.PythonModel):
-    """Loadable NN + XGBoost ensemble with the StandardScaler baked in.
+    """Loadable versioned neural-network ensemble with one fitted scaler.
 
     Input: raw (unscaled) feature rows in saved_order (DataFrame or ndarray).
     Output: [N, 6] averaged class probabilities, matching the Go backend.
@@ -47,28 +31,43 @@ class UFCEnsemble(mlflow.pyfunc.PythonModel):
         import onnxruntime as ort
 
         providers = ["CPUExecutionProvider"]
-        self._nn = ort.InferenceSession(context.artifacts["nn_onnx"], providers=providers)
-        self._xgb = ort.InferenceSession(context.artifacts["xgb_onnx"], providers=providers)
+        with open(context.artifacts["manifest"]) as f:
+            manifest = json.load(f)
+        self._models = []
+        for index, spec in enumerate(manifest["models"]):
+            session = ort.InferenceSession(
+                context.artifacts[f"model_{index}"], providers=providers,
+            )
+            if spec["kind"] != "nn":
+                raise ValueError("unsupported model kind in NN bundle")
+            self._models.append((session, float(spec["weight"])))
         with open(context.artifacts["scaler"]) as f:
             meta = json.load(f)
         order = meta["saved_order"]
+        if manifest["saved_order"] != order or manifest["feature_version"] != meta["feature_version"]:
+            raise ValueError("manifest and scaler feature contracts differ")
         self._order = order
-        self._mean = np.array([meta["means"][name] for name in order], dtype=np.float32)
-        self._std = np.array([meta["stds"][name] for name in order], dtype=np.float32)
-        self._nn_input = self._nn.get_inputs()[0].name
-        self._xgb_input = self._xgb.get_inputs()[0].name
+        self._mean = np.array([meta["means"][name] for name in order], dtype=np.float64)
+        self._std = np.array([meta["stds"][name] for name in order], dtype=np.float64)
 
     def _to_array(self, model_input) -> np.ndarray:
-        if hasattr(model_input, "to_numpy"):
+        if hasattr(model_input, "loc") and hasattr(model_input, "columns"):
+            model_input = model_input.loc[:, self._order].to_numpy()
+        elif hasattr(model_input, "to_numpy"):
             model_input = model_input.to_numpy()
-        return np.asarray(model_input, dtype=np.float32)
+        array = np.asarray(model_input, dtype=np.float64)
+        if array.ndim != 2 or array.shape[1] != len(self._order):
+            raise ValueError("model input does not match the feature contract")
+        return array
 
     def predict(self, context, model_input):
         raw = self._to_array(model_input)
         scaled = ((raw - self._mean) / self._std).astype(np.float32)
-        nn_prob = _softmax(np.asarray(self._nn.run(None, {self._nn_input: scaled})[0]))
-        xgb_prob = _xgb_probs(self._xgb.run(None, {self._xgb_input: scaled}))
-        return (nn_prob + xgb_prob) / 2.0
+        probabilities = np.zeros((len(raw), 6), dtype=np.float32)
+        for session, weight in self._models:
+            outputs = session.run(None, {session.get_inputs()[0].name: scaled})
+            probabilities += weight * _softmax(np.asarray(outputs[0]))
+        return probabilities
 
 
 mlflow.models.set_model(UFCEnsemble())

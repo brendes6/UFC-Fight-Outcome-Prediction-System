@@ -23,12 +23,8 @@ import (
 	ort "github.com/yalue/onnxruntime_go"
 )
 
-const numModels = 2
 const gcsBucket = "ufc-proj-models"
-const featureVersion = "pit-v2"
-
-// Model file names: one neural network, one XGBoost (heterogeneous ensemble)
-var modelFiles = [numModels]string{"nn_model.onnx", "xgb_model.onnx"}
+const featureVersion = "pit-v3"
 
 var finalFeatures = []string{
 	"RedWinPct", "BlueWinPct", "WinPctDif", "RedKoPct", "BlueKoPct", "KoPctDif",
@@ -55,56 +51,72 @@ var finalFeatures = []string{
 	"IsLightHeavyweight", "IsHeavyweight", "IsStrawweight", "IsCatchweight", "IsOpenweight",
 	"RedOrthodox", "BlueOrthodox", "RedSouthpaw", "BlueSouthpaw", "RedSwitch", "BlueSwitch",
 	"SameStance", "OppositeStance",
+	"RedKDLandedPer15", "BlueKDLandedPer15", "RedKDAbsorbedPer15", "BlueKDAbsorbedPer15",
+	"RedRecentKDLandedPer15", "BlueRecentKDLandedPer15", "RedRecentKDAbsorbedPer15", "BlueRecentKDAbsorbedPer15",
+	"RedKDHistoryFights", "BlueKDHistoryFights", "RedControlForShare", "BlueControlForShare",
+	"RedControlAgainstShare", "BlueControlAgainstShare", "RedRecentControlForShare", "BlueRecentControlForShare",
+	"RedRecentControlAgainstShare", "BlueRecentControlAgainstShare", "RedControlHistoryFights", "BlueControlHistoryFights",
 }
 
 // Fighter struct - stores all basic fighter stats
 // used for eventual input tensor formatting
 type Fighter struct {
 	// db tags map struct fields to the fighters table columns
-	Wins               int     `db:"Wins"`
-	WinsByKO           int     `db:"WinsByKO"`
-	WinsBySubmission   int     `db:"WinsBySubmission"`
-	WinsByDecision     int     `db:"WinsByDecision"`
-	Losses             int     `db:"Losses"`
-	HeightCms          float64 `db:"HeightCms"`
-	ReachCms           float64 `db:"ReachCms"`
-	AvgSigStrLanded    float64 `db:"AvgSigStrLanded"`
-	AvgTDLanded        float64 `db:"AvgTDLanded"`
-	AvgSigStrPct       float64 `db:"AvgSigStrPct"`
-	AvgSubAtt          float64 `db:"AvgSubAtt"`
-	Stance             string  `db:"Stance"`
-	WeightLbs          int     `db:"WeightLbs"`
-	Age                int     `db:"Age"`
-	KoPct              float64 `db:"KoPct"`
-	SubPct             float64 `db:"SubPct"`
-	DecPct             float64 `db:"DecPct"`
-	AvgRounds          float64 `db:"AvgRounds"`
-	Elo                float64 `db:"Elo"`
-	OpponentElo        float64 `db:"OpponentElo"`
-	SigStrAbsorbed     float64 `db:"SigStrAbsorbed"`
-	CurrentWinStreak   int     `db:"CurrentWinStreak"`
-	FinishL5           float64 `db:"FinishL5"`
-	LossesByKO         int     `db:"LossesByKO"`
-	LossesBySub        int     `db:"LossesBySub"`
-	LossesByDec        int     `db:"LossesByDec"`
-	WinPct             float64 `db:"WinPct"`
-	TotalRoundsFought  int     `db:"TotalRoundsFought"`
-	WeightClass        string  `db:"WeightClass"`
-	Gender             string  `db:"Gender"`
-	Experience         int     `db:"Experience"`
-	TDAccuracy         float64 `db:"TDAccuracy"`
-	TDDefense          float64 `db:"TDDefense"`
-	SigStrDefense      float64 `db:"SigStrDefense"`
-	AvgTDAttempted     float64 `db:"AvgTDAttempted"`
-	RecentWinPct       float64 `db:"RecentWinPct"`
-	RecentSigStrLanded float64 `db:"RecentSigStrLanded"`
-	RecentSigStrPct    float64 `db:"RecentSigStrPct"`
-	RecentTDLanded     float64 `db:"RecentTDLanded"`
-	RecentTDDefense    float64 `db:"RecentTDDefense"`
-	RecentSubAtt       float64 `db:"RecentSubAtt"`
-	RecentFinishPct    float64 `db:"RecentFinishPct"`
-	RecentFightTime    float64 `db:"RecentFightTime"`
-	LastFightDate      string  `db:"LastFightDate"`
+	Wins                      int     `db:"Wins"`
+	WinsByKO                  int     `db:"WinsByKO"`
+	WinsBySubmission          int     `db:"WinsBySubmission"`
+	WinsByDecision            int     `db:"WinsByDecision"`
+	Losses                    int     `db:"Losses"`
+	HeightCms                 float64 `db:"HeightCms"`
+	ReachCms                  float64 `db:"ReachCms"`
+	AvgSigStrLanded           float64 `db:"AvgSigStrLanded"`
+	AvgTDLanded               float64 `db:"AvgTDLanded"`
+	AvgSigStrPct              float64 `db:"AvgSigStrPct"`
+	AvgSubAtt                 float64 `db:"AvgSubAtt"`
+	Stance                    string  `db:"Stance"`
+	WeightLbs                 int     `db:"WeightLbs"`
+	Age                       int     `db:"Age"`
+	KoPct                     float64 `db:"KoPct"`
+	SubPct                    float64 `db:"SubPct"`
+	DecPct                    float64 `db:"DecPct"`
+	AvgRounds                 float64 `db:"AvgRounds"`
+	Elo                       float64 `db:"Elo"`
+	OpponentElo               float64 `db:"OpponentElo"`
+	SigStrAbsorbed            float64 `db:"SigStrAbsorbed"`
+	CurrentWinStreak          int     `db:"CurrentWinStreak"`
+	FinishL5                  float64 `db:"FinishL5"`
+	LossesByKO                int     `db:"LossesByKO"`
+	LossesBySub               int     `db:"LossesBySub"`
+	LossesByDec               int     `db:"LossesByDec"`
+	WinPct                    float64 `db:"WinPct"`
+	TotalRoundsFought         int     `db:"TotalRoundsFought"`
+	WeightClass               string  `db:"WeightClass"`
+	Gender                    string  `db:"Gender"`
+	Experience                int     `db:"Experience"`
+	TDAccuracy                float64 `db:"TDAccuracy"`
+	TDDefense                 float64 `db:"TDDefense"`
+	SigStrDefense             float64 `db:"SigStrDefense"`
+	AvgTDAttempted            float64 `db:"AvgTDAttempted"`
+	RecentWinPct              float64 `db:"RecentWinPct"`
+	RecentSigStrLanded        float64 `db:"RecentSigStrLanded"`
+	RecentSigStrPct           float64 `db:"RecentSigStrPct"`
+	RecentTDLanded            float64 `db:"RecentTDLanded"`
+	RecentTDDefense           float64 `db:"RecentTDDefense"`
+	RecentSubAtt              float64 `db:"RecentSubAtt"`
+	RecentFinishPct           float64 `db:"RecentFinishPct"`
+	RecentFightTime           float64 `db:"RecentFightTime"`
+	LastFightDate             string  `db:"LastFightDate"`
+	FeatureVersion            string  `db:"FeatureVersion"`
+	KDLandedPer15             float64 `db:"KDLandedPer15"`
+	KDAbsorbedPer15           float64 `db:"KDAbsorbedPer15"`
+	RecentKDLandedPer15       float64 `db:"RecentKDLandedPer15"`
+	RecentKDAbsorbedPer15     float64 `db:"RecentKDAbsorbedPer15"`
+	KDHistoryFights           int     `db:"KDHistoryFights"`
+	ControlForShare           float64 `db:"ControlForShare"`
+	ControlAgainstShare       float64 `db:"ControlAgainstShare"`
+	RecentControlForShare     float64 `db:"RecentControlForShare"`
+	RecentControlAgainstShare float64 `db:"RecentControlAgainstShare"`
+	ControlHistoryFights      int     `db:"ControlHistoryFights"`
 }
 
 // Struct storing metadata of means/std's for
@@ -201,12 +213,13 @@ func parseScalerMetadata(data []byte) (*ScalerMetadata, error) {
 
 func validateScalerMetadata(meta *ScalerMetadata) error {
 	if meta.FeatureVersion != featureVersion {
-		return fmt.Errorf("invalid scaler feature version: got %q, want %q", meta.FeatureVersion, featureVersion)
+		return fmt.Errorf("unsupported scaler feature version: %q", meta.FeatureVersion)
 	}
-	if len(meta.SavedOrder) != len(finalFeatures) {
-		return fmt.Errorf("invalid scaler feature count: got %d, want %d", len(meta.SavedOrder), len(finalFeatures))
+	expected := finalFeatures
+	if len(meta.SavedOrder) != len(expected) {
+		return fmt.Errorf("invalid scaler feature count: got %d, want %d", len(meta.SavedOrder), len(expected))
 	}
-	for i, name := range finalFeatures {
+	for i, name := range expected {
 		if meta.SavedOrder[i] != name {
 			return fmt.Errorf("invalid scaler feature order at %d: got %s, want %s", i, meta.SavedOrder[i], name)
 		}
@@ -223,14 +236,14 @@ func validateScalerMetadata(meta *ScalerMetadata) error {
 }
 
 // Downloads scaler params JSON from GCS and parses into ScalerMetadata
-func loadScalerFromGCS(ctx context.Context) *ScalerMetadata {
+func loadScalerFromGCS(ctx context.Context, bundle *ServingBundle) *ScalerMetadata {
 	client, err := storage.NewClient(ctx)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to create GCS client: %v", err))
 	}
 	defer client.Close()
 
-	reader, err := client.Bucket(gcsBucket).Object("production/scaler_params.json").NewReader(ctx)
+	reader, err := client.Bucket(gcsBucket).Object(bundle.Prefix + "/scaler_params.json").NewReader(ctx)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to read scaler from GCS: %v", err))
 	}
@@ -246,23 +259,23 @@ func loadScalerFromGCS(ctx context.Context) *ScalerMetadata {
 		panic(fmt.Sprintf("Failed to parse scaler JSON: %v", err))
 	}
 
-	// Include the serving artifact version in prediction cache keys. The model
-	// can be promoted without restarting this service, so feature version alone
-	// is not enough to invalidate cached matchup predictions.
-	if versionReader, versionErr := client.Bucket(gcsBucket).Object("production/version.json").NewReader(ctx); versionErr == nil {
-		defer versionReader.Close()
-		versionData, readErr := io.ReadAll(versionReader)
-		if readErr == nil {
-			var versionPayload struct {
-				Version int `json:"version"`
-			}
-			if json.Unmarshal(versionData, &versionPayload) == nil && versionPayload.Version > 0 {
-				meta.ServingVersion = fmt.Sprintf("%d", versionPayload.Version)
-			}
+	if meta.FeatureVersion != bundle.FeatureVersion {
+		panic(fmt.Sprintf("bundle/scaler feature version mismatch: %s vs %s", bundle.FeatureVersion, meta.FeatureVersion))
+	}
+	for i, name := range bundle.SavedOrder {
+		if meta.SavedOrder[i] != name {
+			panic(fmt.Sprintf("bundle/scaler feature order mismatch at %d", i))
 		}
 	}
-	if meta.ServingVersion == "" {
-		meta.ServingVersion = "unknown"
+	meta.ServingVersion = bundle.Prefix
+	if versionReader, versionErr := client.Bucket(gcsBucket).Object(bundle.Prefix + "/version.json").NewReader(ctx); versionErr == nil {
+		defer versionReader.Close()
+		var version struct {
+			Version string `json:"version"`
+		}
+		if json.NewDecoder(versionReader).Decode(&version) == nil && version.Version != "" {
+			meta.ServingVersion = version.Version
+		}
 	}
 
 	slog.Info("loaded scaler from GCS", "features", len(meta.SavedOrder))
@@ -270,7 +283,7 @@ func loadScalerFromGCS(ctx context.Context) *ScalerMetadata {
 }
 
 // Downloads ONNX model files from GCS to local disk
-func downloadModelsFromGCS(ctx context.Context) {
+func downloadModelsFromGCS(ctx context.Context, bundle *ServingBundle) {
 	client, err := storage.NewClient(ctx)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to create GCS client: %v", err))
@@ -278,12 +291,12 @@ func downloadModelsFromGCS(ctx context.Context) {
 	defer client.Close()
 
 	var wg sync.WaitGroup
-	for i := 0; i < numModels; i++ {
+	for i := range bundle.Models {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			fileName := modelFiles[idx]
-			gcsPath := fmt.Sprintf("production/%s", fileName)
+			fileName := bundle.Models[idx].File
+			gcsPath := bundle.Prefix + "/" + fileName
 
 			reader, err := client.Bucket(gcsBucket).Object(gcsPath).NewReader(ctx)
 			if err != nil {
@@ -314,15 +327,13 @@ type ModelSession struct {
 	Session      *ort.AdvancedSession
 	InputTensor  *ort.Tensor[float32]
 	OutputTensor *ort.Tensor[float32]
-	// XGBoost ONNX models output labels + probabilities separately
-	LabelTensor *ort.Tensor[int64]
-	IsTreeModel bool // true for XGBoost, false for NN
+	Weight       float32
 }
 
 // Initialize a neural network ONNX model session
 // NN outputs raw logits as a single [1,6] tensor
-func initNNModel(modelPath string) (*ModelSession, error) {
-	inputTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, int64(len(finalFeatures))))
+func initNNModel(modelPath string, featureCount int) (*ModelSession, error) {
+	inputTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, int64(featureCount)))
 	if err != nil {
 		return nil, fmt.Errorf("create input tensor: %w", err)
 	}
@@ -342,47 +353,14 @@ func initNNModel(modelPath string) (*ModelSession, error) {
 		Session:      session,
 		InputTensor:  inputTensor,
 		OutputTensor: outputTensor,
-		IsTreeModel:  false,
-	}, nil
-}
-
-// Initialize an XGBoost ONNX model session
-// XGBoost ONNX models output (labels int64, probabilities float32)
-func initXGBModel(modelPath string) (*ModelSession, error) {
-	inputTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, int64(len(finalFeatures))))
-	if err != nil {
-		return nil, fmt.Errorf("create input tensor: %w", err)
-	}
-	labelTensor, err := ort.NewEmptyTensor[int64](ort.NewShape(1))
-	if err != nil {
-		return nil, fmt.Errorf("create label tensor: %w", err)
-	}
-	outputTensor, err := ort.NewEmptyTensor[float32](ort.NewShape(1, 6))
-	if err != nil {
-		return nil, fmt.Errorf("create output tensor: %w", err)
-	}
-
-	session, err := ort.NewAdvancedSession(modelPath,
-		[]string{"input"}, []string{"label", "probabilities"},
-		[]ort.Value{inputTensor}, []ort.Value{labelTensor, outputTensor}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create XGB session: %w", err)
-	}
-
-	return &ModelSession{
-		Session:      session,
-		InputTensor:  inputTensor,
-		OutputTensor: outputTensor,
-		LabelTensor:  labelTensor,
-		IsTreeModel:  true,
 	}, nil
 }
 
 // Initialize all ONNX models concurrently
 // Downloads models from GCS first, then loads them into ONNX sessions
-func initAllModels(ctx context.Context) []*ModelSession {
+func initAllModels(ctx context.Context, bundle *ServingBundle, featureCount int) []*ModelSession {
 	// Download latest models from GCS blob storage
-	downloadModelsFromGCS(ctx)
+	downloadModelsFromGCS(ctx, bundle)
 
 	// Path to the ONNX Runtime shared library. Defaults to the Linux .so
 	// shipped in the container/prod image; override with ONNXRUNTIME_LIB_PATH
@@ -397,28 +375,20 @@ func initAllModels(ctx context.Context) []*ModelSession {
 		panic(fmt.Sprintf("Failed to initialize ONNX runtime: %v", err))
 	}
 
-	sessions := make([]*ModelSession, numModels)
-	errs := make([]error, numModels)
+	sessions := make([]*ModelSession, len(bundle.Models))
+	errs := make([]error, len(bundle.Models))
 	var wg sync.WaitGroup
 
-	for i := 0; i < numModels; i++ {
+	for i := range bundle.Models {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			var (
-				ms  *ModelSession
-				err error
-			)
-			// Model 0 is the neural network; the rest are XGBoost.
-			if idx == 0 {
-				ms, err = initNNModel(modelFiles[idx])
-			} else {
-				ms, err = initXGBModel(modelFiles[idx])
-			}
+			ms, err := initNNModel(bundle.Models[idx].File, featureCount)
 			if err != nil {
 				errs[idx] = err
 				return
 			}
+			ms.Weight = bundle.Models[idx].Weight
 			sessions[idx] = ms
 		}(i)
 	}
@@ -426,15 +396,14 @@ func initAllModels(ctx context.Context) []*ModelSession {
 
 	for idx, err := range errs {
 		if err != nil {
-			panic(fmt.Sprintf("Failed to initialize model %s: %v", modelFiles[idx], err))
+			panic(fmt.Sprintf("Failed to initialize model %s: %v", bundle.Models[idx].File, err))
 		}
 	}
 	return sessions
 }
 
 // Function to run inference using our ONNX session
-// Returns probabilities: for NN models, applies softmax to logits;
-// for XGBoost models, output is already probabilities.
+// Returns probabilities by applying softmax to the network's logits.
 //
 // Each ModelSession owns one reusable input/output tensor, so concurrent
 // requests must not run the same session at once. The mutex serializes access
@@ -453,25 +422,33 @@ func runInference(ms *ModelSession, features []float32) ([]float32, error) {
 	copy(output, ms.OutputTensor.GetData())
 	ms.mu.Unlock()
 
-	// NN outputs raw logits → apply softmax
-	// XGBoost ONNX outputs probabilities directly
-	if !ms.IsTreeModel {
-		output = softmax(output)
-	}
-
-	return output, nil
+	return softmax(output), nil
 }
 
-// Run all models concurrently and average their probabilities.
-// Heterogeneous ensemble: NN (smooth boundaries) + XGBoost (step boundaries)
+func averageModelProbabilities(results [][]float32, sessions []*ModelSession) ([]float32, error) {
+	if len(results) == 0 || len(results) != len(sessions) {
+		return nil, fmt.Errorf("probability/model count mismatch")
+	}
+	averaged := make([]float32, 6)
+	for i, probs := range results {
+		if len(probs) != len(averaged) {
+			return nil, fmt.Errorf("model %d returned %d classes", i, len(probs))
+		}
+		for j, value := range probs {
+			averaged[j] += sessions[i].Weight * value
+		}
+	}
+	return averaged, nil
+}
+
+// Run all bundle models concurrently and combine their probabilities.
 func runEnsembleInference(sessions []*ModelSession, features []float32) ([]float32, error) {
-	numClasses := 6
-	results := make([][]float32, numModels)
-	errs := make([]error, numModels)
+	results := make([][]float32, len(sessions))
+	errs := make([]error, len(sessions))
 	var wg sync.WaitGroup
 
 	// Run each model concurrently
-	for i := 0; i < numModels; i++ {
+	for i := range sessions {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -491,18 +468,7 @@ func runEnsembleInference(sessions []*ModelSession, features []float32) ([]float
 		}
 	}
 
-	// Average probabilities across both models
-	averaged := make([]float32, numClasses)
-	for _, probs := range results {
-		for j := 0; j < numClasses; j++ {
-			averaged[j] += probs[j]
-		}
-	}
-	for j := 0; j < numClasses; j++ {
-		averaged[j] /= float32(numModels)
-	}
-
-	return averaged, nil
+	return averageModelProbabilities(results, sessions)
 }
 
 func daysSinceLastFight(lastDate string, asOf time.Time) float64 {
@@ -588,118 +554,138 @@ func calculateFeaturesAt(red, blue *Fighter, meta *ScalerMetadata, asOf time.Tim
 	blueSwitch := stanceFlag(blue.Stance, "switch")
 
 	rawStats := map[string]float64{
-		"RedWinPct":              red.WinPct,
-		"BlueWinPct":             blue.WinPct,
-		"WinPctDif":              red.WinPct - blue.WinPct,
-		"RedKoPct":               red.KoPct,
-		"BlueKoPct":              blue.KoPct,
-		"KoPctDif":               red.KoPct - blue.KoPct,
-		"RedSubPct":              red.SubPct,
-		"BlueSubPct":             blue.SubPct,
-		"SubPctDif":              red.SubPct - blue.SubPct,
-		"RedDecPct":              red.DecPct,
-		"BlueDecPct":             blue.DecPct,
-		"DecPctDif":              red.DecPct - blue.DecPct,
-		"RedLossesByKO":          float64(red.LossesByKO),
-		"BlueLossesByKO":         float64(blue.LossesByKO),
-		"LossesByKODif":          float64(red.LossesByKO - blue.LossesByKO),
-		"RedLossesBySub":         float64(red.LossesBySub),
-		"BlueLossesBySub":        float64(blue.LossesBySub),
-		"LossesBySubDif":         float64(red.LossesBySub - blue.LossesBySub),
-		"RedLossesByDec":         float64(red.LossesByDec),
-		"BlueLossesByDec":        float64(blue.LossesByDec),
-		"LossesByDecDif":         float64(red.LossesByDec - blue.LossesByDec),
-		"RedWeightLbs":           float64(red.WeightLbs),
-		"BlueWeightLbs":          float64(blue.WeightLbs),
-		"WeightLbsDif":           float64(red.WeightLbs - blue.WeightLbs),
-		"HeightDif":              red.HeightCms - blue.HeightCms,
-		"ReachDif":               red.ReachCms - blue.ReachCms,
-		"AgeDif":                 float64(red.Age - blue.Age),
-		"RedAge":                 float64(red.Age),
-		"BlueAge":                float64(blue.Age),
-		"SigStrDif":              red.AvgSigStrLanded - blue.AvgSigStrLanded,
-		"StrPctDif":              red.AvgSigStrPct - blue.AvgSigStrPct,
-		"TDDif":                  red.AvgTDLanded - blue.AvgTDLanded,
-		"SubAttDif":              red.AvgSubAtt - blue.AvgSubAtt,
-		"RedAvgSigStrLanded":     red.AvgSigStrLanded,
-		"BlueAvgSigStrLanded":    blue.AvgSigStrLanded,
-		"RedAvgTDLanded":         red.AvgTDLanded,
-		"BlueAvgTDLanded":        blue.AvgTDLanded,
-		"RedAvgSigStrPct":        red.AvgSigStrPct,
-		"BlueAvgSigStrPct":       blue.AvgSigStrPct,
-		"RedAvgSubAtt":           red.AvgSubAtt,
-		"BlueAvgSubAtt":          blue.AvgSubAtt,
-		"SigStrAbsorbedDif":      red.SigStrAbsorbed - blue.SigStrAbsorbed,
-		"RedSigStrAbsorbed":      red.SigStrAbsorbed,
-		"BlueSigStrAbsorbed":     blue.SigStrAbsorbed,
-		"AvgRoundsDif":           red.AvgRounds - blue.AvgRounds,
-		"RedAvgRounds":           red.AvgRounds,
-		"BlueAvgRounds":          blue.AvgRounds,
-		"EloDif":                 red.Elo - blue.Elo,
-		"OpponentEloDif":         red.OpponentElo - blue.OpponentElo,
-		"RedElo":                 red.Elo,
-		"BlueElo":                blue.Elo,
-		"WinStreakDif":           float64(red.CurrentWinStreak - blue.CurrentWinStreak),
-		"RedCurrentWinStreak":    float64(red.CurrentWinStreak),
-		"BlueCurrentWinStreak":   float64(blue.CurrentWinStreak),
-		"RedFinishL5":            float64(red.FinishL5),
-		"BlueFinishL5":           float64(blue.FinishL5),
-		"FinishL5Dif":            float64(red.FinishL5 - blue.FinishL5),
-		"FinishPctDif":           (float64(red.WinsByKO+red.WinsBySubmission) / math.Max(float64(red.Wins), 1)) - (float64(blue.WinsByKO+blue.WinsBySubmission) / math.Max(float64(blue.Wins), 1)),
-		"RedDaysSinceLastFight":  redDays,
-		"BlueDaysSinceLastFight": blueDays,
-		"DaysSinceLastFightDif":  redDays - blueDays,
-		"RedExperience":          float64(red.Experience),
-		"BlueExperience":         float64(blue.Experience),
-		"ExperienceDif":          float64(red.Experience - blue.Experience),
-		"RedTDAccuracy":          red.TDAccuracy,
-		"BlueTDAccuracy":         blue.TDAccuracy,
-		"TDAccuracyDif":          red.TDAccuracy - blue.TDAccuracy,
-		"RedTDDefense":           red.TDDefense,
-		"BlueTDDefense":          blue.TDDefense,
-		"TDDefenseDif":           red.TDDefense - blue.TDDefense,
-		"RedSigStrDefense":       red.SigStrDefense,
-		"BlueSigStrDefense":      blue.SigStrDefense,
-		"SigStrDefenseDif":       red.SigStrDefense - blue.SigStrDefense,
-		"RedAvgTDAttempted":      red.AvgTDAttempted,
-		"BlueAvgTDAttempted":     blue.AvgTDAttempted,
-		"TDAttemptedDif":         red.AvgTDAttempted - blue.AvgTDAttempted,
-		"RedRecentWinPct":        red.RecentWinPct,
-		"BlueRecentWinPct":       blue.RecentWinPct,
-		"RecentWinPctDif":        red.RecentWinPct - blue.RecentWinPct,
-		"RedRecentSigStrLanded":  red.RecentSigStrLanded,
-		"BlueRecentSigStrLanded": blue.RecentSigStrLanded,
-		"RecentSigStrDif":        red.RecentSigStrLanded - blue.RecentSigStrLanded,
-		"RedRecentSigStrPct":     red.RecentSigStrPct,
-		"BlueRecentSigStrPct":    blue.RecentSigStrPct,
-		"RecentSigStrPctDif":     red.RecentSigStrPct - blue.RecentSigStrPct,
-		"RedRecentTDLanded":      red.RecentTDLanded,
-		"BlueRecentTDLanded":     blue.RecentTDLanded,
-		"RecentTDLandedDif":      red.RecentTDLanded - blue.RecentTDLanded,
-		"RedRecentTDDefense":     red.RecentTDDefense,
-		"BlueRecentTDDefense":    blue.RecentTDDefense,
-		"RecentTDDefenseDif":     red.RecentTDDefense - blue.RecentTDDefense,
-		"RedRecentSubAtt":        red.RecentSubAtt,
-		"BlueRecentSubAtt":       blue.RecentSubAtt,
-		"RecentSubAttDif":        red.RecentSubAtt - blue.RecentSubAtt,
-		"RedRecentFinishPct":     red.RecentFinishPct,
-		"BlueRecentFinishPct":    blue.RecentFinishPct,
-		"RecentFinishPctDif":     red.RecentFinishPct - blue.RecentFinishPct,
-		"RedRecentFightTime":     red.RecentFightTime,
-		"BlueRecentFightTime":    blue.RecentFightTime,
-		"RecentFightTimeDif":     red.RecentFightTime - blue.RecentFightTime,
-		"IsTitleBout":            float64(boolToInt(context.TitleBout)),
-		"NumberOfRounds":         rounds,
-		"IsFiveRoundBout":        float64(boolToInt(rounds >= 5)),
-		"IsMaleBout":             float64(boolToInt(strings.EqualFold(red.Gender, "MALE") && strings.EqualFold(blue.Gender, "MALE"))),
-		"RedOrthodox":            redOrthodox,
-		"BlueOrthodox":           blueOrthodox,
-		"RedSouthpaw":            redSouthpaw,
-		"BlueSouthpaw":           blueSouthpaw,
-		"RedSwitch":              redSwitch,
-		"BlueSwitch":             blueSwitch,
-		"SameStance":             float64(boolToInt((redOrthodox == 1 && blueOrthodox == 1) || (redSouthpaw == 1 && blueSouthpaw == 1) || (redSwitch == 1 && blueSwitch == 1))),
-		"OppositeStance":         float64(boolToInt((redOrthodox == 1 && blueSouthpaw == 1) || (redSouthpaw == 1 && blueOrthodox == 1))),
+		"RedWinPct":                     red.WinPct,
+		"BlueWinPct":                    blue.WinPct,
+		"WinPctDif":                     red.WinPct - blue.WinPct,
+		"RedKoPct":                      red.KoPct,
+		"BlueKoPct":                     blue.KoPct,
+		"KoPctDif":                      red.KoPct - blue.KoPct,
+		"RedSubPct":                     red.SubPct,
+		"BlueSubPct":                    blue.SubPct,
+		"SubPctDif":                     red.SubPct - blue.SubPct,
+		"RedDecPct":                     red.DecPct,
+		"BlueDecPct":                    blue.DecPct,
+		"DecPctDif":                     red.DecPct - blue.DecPct,
+		"RedLossesByKO":                 float64(red.LossesByKO),
+		"BlueLossesByKO":                float64(blue.LossesByKO),
+		"LossesByKODif":                 float64(red.LossesByKO - blue.LossesByKO),
+		"RedLossesBySub":                float64(red.LossesBySub),
+		"BlueLossesBySub":               float64(blue.LossesBySub),
+		"LossesBySubDif":                float64(red.LossesBySub - blue.LossesBySub),
+		"RedLossesByDec":                float64(red.LossesByDec),
+		"BlueLossesByDec":               float64(blue.LossesByDec),
+		"LossesByDecDif":                float64(red.LossesByDec - blue.LossesByDec),
+		"RedWeightLbs":                  float64(red.WeightLbs),
+		"BlueWeightLbs":                 float64(blue.WeightLbs),
+		"WeightLbsDif":                  float64(red.WeightLbs - blue.WeightLbs),
+		"HeightDif":                     red.HeightCms - blue.HeightCms,
+		"ReachDif":                      red.ReachCms - blue.ReachCms,
+		"AgeDif":                        float64(red.Age - blue.Age),
+		"RedAge":                        float64(red.Age),
+		"BlueAge":                       float64(blue.Age),
+		"SigStrDif":                     red.AvgSigStrLanded - blue.AvgSigStrLanded,
+		"StrPctDif":                     red.AvgSigStrPct - blue.AvgSigStrPct,
+		"TDDif":                         red.AvgTDLanded - blue.AvgTDLanded,
+		"SubAttDif":                     red.AvgSubAtt - blue.AvgSubAtt,
+		"RedAvgSigStrLanded":            red.AvgSigStrLanded,
+		"BlueAvgSigStrLanded":           blue.AvgSigStrLanded,
+		"RedAvgTDLanded":                red.AvgTDLanded,
+		"BlueAvgTDLanded":               blue.AvgTDLanded,
+		"RedAvgSigStrPct":               red.AvgSigStrPct,
+		"BlueAvgSigStrPct":              blue.AvgSigStrPct,
+		"RedAvgSubAtt":                  red.AvgSubAtt,
+		"BlueAvgSubAtt":                 blue.AvgSubAtt,
+		"SigStrAbsorbedDif":             red.SigStrAbsorbed - blue.SigStrAbsorbed,
+		"RedSigStrAbsorbed":             red.SigStrAbsorbed,
+		"BlueSigStrAbsorbed":            blue.SigStrAbsorbed,
+		"AvgRoundsDif":                  red.AvgRounds - blue.AvgRounds,
+		"RedAvgRounds":                  red.AvgRounds,
+		"BlueAvgRounds":                 blue.AvgRounds,
+		"EloDif":                        red.Elo - blue.Elo,
+		"OpponentEloDif":                red.OpponentElo - blue.OpponentElo,
+		"RedElo":                        red.Elo,
+		"BlueElo":                       blue.Elo,
+		"WinStreakDif":                  float64(red.CurrentWinStreak - blue.CurrentWinStreak),
+		"RedCurrentWinStreak":           float64(red.CurrentWinStreak),
+		"BlueCurrentWinStreak":          float64(blue.CurrentWinStreak),
+		"RedFinishL5":                   float64(red.FinishL5),
+		"BlueFinishL5":                  float64(blue.FinishL5),
+		"FinishL5Dif":                   float64(red.FinishL5 - blue.FinishL5),
+		"FinishPctDif":                  (float64(red.WinsByKO+red.WinsBySubmission) / math.Max(float64(red.Wins), 1)) - (float64(blue.WinsByKO+blue.WinsBySubmission) / math.Max(float64(blue.Wins), 1)),
+		"RedDaysSinceLastFight":         redDays,
+		"BlueDaysSinceLastFight":        blueDays,
+		"DaysSinceLastFightDif":         redDays - blueDays,
+		"RedExperience":                 float64(red.Experience),
+		"BlueExperience":                float64(blue.Experience),
+		"ExperienceDif":                 float64(red.Experience - blue.Experience),
+		"RedTDAccuracy":                 red.TDAccuracy,
+		"BlueTDAccuracy":                blue.TDAccuracy,
+		"TDAccuracyDif":                 red.TDAccuracy - blue.TDAccuracy,
+		"RedTDDefense":                  red.TDDefense,
+		"BlueTDDefense":                 blue.TDDefense,
+		"TDDefenseDif":                  red.TDDefense - blue.TDDefense,
+		"RedSigStrDefense":              red.SigStrDefense,
+		"BlueSigStrDefense":             blue.SigStrDefense,
+		"SigStrDefenseDif":              red.SigStrDefense - blue.SigStrDefense,
+		"RedAvgTDAttempted":             red.AvgTDAttempted,
+		"BlueAvgTDAttempted":            blue.AvgTDAttempted,
+		"TDAttemptedDif":                red.AvgTDAttempted - blue.AvgTDAttempted,
+		"RedRecentWinPct":               red.RecentWinPct,
+		"BlueRecentWinPct":              blue.RecentWinPct,
+		"RecentWinPctDif":               red.RecentWinPct - blue.RecentWinPct,
+		"RedRecentSigStrLanded":         red.RecentSigStrLanded,
+		"BlueRecentSigStrLanded":        blue.RecentSigStrLanded,
+		"RecentSigStrDif":               red.RecentSigStrLanded - blue.RecentSigStrLanded,
+		"RedRecentSigStrPct":            red.RecentSigStrPct,
+		"BlueRecentSigStrPct":           blue.RecentSigStrPct,
+		"RecentSigStrPctDif":            red.RecentSigStrPct - blue.RecentSigStrPct,
+		"RedRecentTDLanded":             red.RecentTDLanded,
+		"BlueRecentTDLanded":            blue.RecentTDLanded,
+		"RecentTDLandedDif":             red.RecentTDLanded - blue.RecentTDLanded,
+		"RedRecentTDDefense":            red.RecentTDDefense,
+		"BlueRecentTDDefense":           blue.RecentTDDefense,
+		"RecentTDDefenseDif":            red.RecentTDDefense - blue.RecentTDDefense,
+		"RedRecentSubAtt":               red.RecentSubAtt,
+		"BlueRecentSubAtt":              blue.RecentSubAtt,
+		"RecentSubAttDif":               red.RecentSubAtt - blue.RecentSubAtt,
+		"RedRecentFinishPct":            red.RecentFinishPct,
+		"BlueRecentFinishPct":           blue.RecentFinishPct,
+		"RecentFinishPctDif":            red.RecentFinishPct - blue.RecentFinishPct,
+		"RedRecentFightTime":            red.RecentFightTime,
+		"BlueRecentFightTime":           blue.RecentFightTime,
+		"RecentFightTimeDif":            red.RecentFightTime - blue.RecentFightTime,
+		"IsTitleBout":                   float64(boolToInt(context.TitleBout)),
+		"NumberOfRounds":                rounds,
+		"IsFiveRoundBout":               float64(boolToInt(rounds >= 5)),
+		"IsMaleBout":                    float64(boolToInt(strings.EqualFold(red.Gender, "MALE") && strings.EqualFold(blue.Gender, "MALE"))),
+		"RedOrthodox":                   redOrthodox,
+		"BlueOrthodox":                  blueOrthodox,
+		"RedSouthpaw":                   redSouthpaw,
+		"BlueSouthpaw":                  blueSouthpaw,
+		"RedSwitch":                     redSwitch,
+		"BlueSwitch":                    blueSwitch,
+		"SameStance":                    float64(boolToInt((redOrthodox == 1 && blueOrthodox == 1) || (redSouthpaw == 1 && blueSouthpaw == 1) || (redSwitch == 1 && blueSwitch == 1))),
+		"OppositeStance":                float64(boolToInt((redOrthodox == 1 && blueSouthpaw == 1) || (redSouthpaw == 1 && blueOrthodox == 1))),
+		"RedKDLandedPer15":              red.KDLandedPer15,
+		"BlueKDLandedPer15":             blue.KDLandedPer15,
+		"RedKDAbsorbedPer15":            red.KDAbsorbedPer15,
+		"BlueKDAbsorbedPer15":           blue.KDAbsorbedPer15,
+		"RedRecentKDLandedPer15":        red.RecentKDLandedPer15,
+		"BlueRecentKDLandedPer15":       blue.RecentKDLandedPer15,
+		"RedRecentKDAbsorbedPer15":      red.RecentKDAbsorbedPer15,
+		"BlueRecentKDAbsorbedPer15":     blue.RecentKDAbsorbedPer15,
+		"RedKDHistoryFights":            float64(red.KDHistoryFights),
+		"BlueKDHistoryFights":           float64(blue.KDHistoryFights),
+		"RedControlForShare":            red.ControlForShare,
+		"BlueControlForShare":           blue.ControlForShare,
+		"RedControlAgainstShare":        red.ControlAgainstShare,
+		"BlueControlAgainstShare":       blue.ControlAgainstShare,
+		"RedRecentControlForShare":      red.RecentControlForShare,
+		"BlueRecentControlForShare":     blue.RecentControlForShare,
+		"RedRecentControlAgainstShare":  red.RecentControlAgainstShare,
+		"BlueRecentControlAgainstShare": blue.RecentControlAgainstShare,
+		"RedControlHistoryFights":       float64(red.ControlHistoryFights),
+		"BlueControlHistoryFights":      float64(blue.ControlHistoryFights),
 	}
 	for name, value := range weightFlags {
 		rawStats[name] = value
@@ -755,7 +741,7 @@ func main() {
 		panic(fmt.Sprintf("Failed to connect to Redis: %v", err))
 	}
 
-	// Concurrently initialize Postgres, load models from GCS, and load scaler from GCS
+	bundle := servingBundle()
 	dbChan := make(chan *pgxpool.Pool, 1)
 	onnxChan := make(chan []*ModelSession, 1)
 	scalerChan := make(chan *ScalerMetadata, 1)
@@ -769,11 +755,11 @@ func main() {
 	}()
 
 	go func() {
-		onnxChan <- initAllModels(ctx)
+		onnxChan <- initAllModels(ctx, bundle, len(finalFeatures))
 	}()
 
 	go func() {
-		scalerChan <- loadScalerFromGCS(ctx)
+		scalerChan <- loadScalerFromGCS(ctx, bundle)
 	}()
 
 	db = <-dbChan
@@ -815,7 +801,7 @@ func main() {
 		cacheEventDate := asOf.Format("2006-01-02")
 
 		// Check if prediction is cached in Redis
-		cacheKey := fmt.Sprintf("%s:%s:%s:%s:%s:%t:%.0f:%s", featureVersion, scalerMeta.ServingVersion, cacheEventDate, req.RedFighter, req.BlueFighter, req.TitleBout, req.NumberOfRounds, req.WeightClass)
+		cacheKey := fmt.Sprintf("%s:%s:%s:%s:%s:%t:%.0f:%s", scalerMeta.FeatureVersion, scalerMeta.ServingVersion, cacheEventDate, req.RedFighter, req.BlueFighter, req.TitleBout, req.NumberOfRounds, req.WeightClass)
 		if cached, err := rdb.Get(ctx, cacheKey).Result(); err == nil {
 			var result PredictionResult
 			if json.Unmarshal([]byte(cached), &result) == nil {
@@ -847,6 +833,13 @@ func main() {
 				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 				return
 			}
+		}
+
+		if scalerMeta.FeatureVersion == featureVersion &&
+			(red.FeatureVersion != featureVersion || blue.FeatureVersion != featureVersion ||
+				red.Experience < 1 || blue.Experience < 1) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "both fighters need current UFC fight history"})
+			return
 		}
 
 		// Engineer and scale features using pre-loaded scaler from GCS

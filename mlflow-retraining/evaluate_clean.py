@@ -1,48 +1,19 @@
-"""Train and evaluate the point-in-time dataset without MLflow model registry/promotion.
-"""
+"""Evaluate the four-network recipe without MLflow or publishing."""
 
-from model_util import (
-    clean_and_scale,
-    evaluate_ensemble,
-    load_data,
-    train_model,
-    train_xgboost,
-    seed_everything,
-)
+from main import average_probs, event_split, metrics, prepare_frame, train_models
+from model_util import load_data
 
 
 def main():
-    evaluation_seed = 7
-    seed_everything(evaluation_seed)
-
-    data = load_data()
-    labeled = data[data["categorical_outcome"].notna()]
-    print(
-        f"dataset_rows={len(data)} labeled_rows={len(labeled)} "
-        f"feature_versions={data['feature_version'].value_counts(dropna=False).to_dict()}"
-    )
-
-    X_train, y_train, X_val, y_val, _, _ = clean_and_scale(data)
-    print(
-        f"train_rows_augmented={len(X_train)} validation_rows={len(X_val)} "
-        f"features={X_train.shape[1]}"
-    )
-
-    nn_model, nn_val_loss = train_model(
-        X_train, y_train, X_val, y_val, seed=evaluation_seed
-    )
-    print(f"nn_validation_loss={nn_val_loss:.6f}")
-
-    xgb_model, xgb_val_loss = train_xgboost(
-        X_train, y_train, X_val, y_val, seed=evaluation_seed
-    )
-    print(f"xgb_validation_loss={xgb_val_loss:.6f}")
-
-    accuracy = evaluate_ensemble(nn_model, xgb_model, X_val, y_val)
-    print(
-        f"clean_walk_forward_winner_accuracy={accuracy['winner']:.6f} "
-        f"clean_walk_forward_outcome_accuracy={accuracy['outcome']:.6f}"
-    )
+    frame, X, y = prepare_frame(load_data())
+    fit, stop, scored = event_split(frame, 0.70, 0.15)
+    scaler, models = train_models(X, y, fit, stop)
+    probabilities = average_probs(models, scaler.transform(X[scored]).astype("float32"))
+    eligible = ((frame.iloc[scored]["RedExperience"] > 0)
+                & (frame.iloc[scored]["BlueExperience"] > 0)).to_numpy()
+    print(f"Scored {len(scored)} fights, {eligible.sum()} eligible")
+    print("All:", metrics(probabilities, y[scored]))
+    print("Eligible:", metrics(probabilities[eligible], y[scored][eligible]))
 
 
 if __name__ == "__main__":

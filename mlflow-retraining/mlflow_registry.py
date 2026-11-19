@@ -1,35 +1,25 @@
 """
 MLFlow model registry integration for the retraining pipeline.
 
-This module provides helpers to allow the retraining pipeline to log
-persistent MLflow tracking information and manage model registration. Retraining
-logs are stored in the Postgres backend and model artifacts are stored on
-the GCS bucket for the Go backend to pull from.
-
-Design:
-- One registered model (ufc-fight-predictor) so that each retraining targets updating this
-- The model is a pyfunc model (MLFlow model format allowing code/models to be deployed
-as a standard python function) that handles bundling the NN/XGBoost model for inference 
-along with the scaler.
-- The registry provides a source of truth for which model is live, and GCS stores
-that artifact for the Go backend to pull in.
+This module registers MLflow candidates and uploads the selected serving files
+to GCS when requested. Registration alone does not change serving.
 """
 
 import json
 import os
+import re
+from pathlib import Path
 
 import mlflow
 from mlflow.tracking import MlflowClient
-import pit_features
+from feature_contract import FEATURE_VERSION, FINAL_FEATURES
 
 REGISTERED_MODEL = os.environ.get("MLFLOW_REGISTERED_MODEL", "ufc-fight-predictor")
-CHAMPION_ALIAS = "champion"
 ARTIFACT_PATH = "ensemble"
 MODEL_CODE_PATH = os.path.join(os.path.dirname(__file__), "ensemble_model.py")
 
 SERVING_BUCKET = os.environ.get("SERVING_BUCKET", "ufc-proj-models")
-SERVING_PREFIX = os.environ.get("SERVING_PREFIX", "production")
-FEATURE_VERSION = pit_features.FEATURE_VERSION
+SERVING_PREFIX = os.environ.get("SERVING_PREFIX", "production/nn4")
 
 
 # Tracking setup
@@ -51,25 +41,26 @@ def configure_tracking(experiment_name: str):
     return tracking_uri
 
 
-# Registration + promotion
-def log_and_register(run_id, nn_onnx_path, xgb_onnx_path, scaler_path, accuracy,
-                     input_example=None):
+# Registration and optional publication
+def log_and_register(run_id, bundle_dir, manifest, accuracy, input_example=None):
     """Log the ensemble as a pyfunc model and register a new model version.
 
-    Returns the created ModelVersion. The winner/outcome accuracies are
-    stored as version tags so promotion decisions never need a second source.
+    Returns the created ModelVersion. Recipe backtest scores are tagged
+    separately from the performance of the later refitted serving artifact.
     """
+    bundle_dir = Path(bundle_dir)
     artifacts = {
-        "nn_onnx": nn_onnx_path,
-        "xgb_onnx": xgb_onnx_path,
-        "scaler": scaler_path,
+        "manifest": str(bundle_dir / "manifest.json"),
+        "scaler": str(bundle_dir / "scaler_params.json"),
     }
+    for index, spec in enumerate(manifest["models"]):
+        artifacts[f"model_{index}"] = str(bundle_dir / spec["file"])
     mlflow.pyfunc.log_model(
         artifact_path=ARTIFACT_PATH,
         python_model=MODEL_CODE_PATH,
         artifacts=artifacts,
         input_example=input_example,
-        pip_requirements=["onnxruntime", "numpy"],
+        pip_requirements=["onnxruntime==1.27.0", "numpy"],
     )
 
     model_uri = f"runs:/{run_id}/{ARTIFACT_PATH}"
@@ -77,53 +68,51 @@ def log_and_register(run_id, nn_onnx_path, xgb_onnx_path, scaler_path, accuracy,
 
     client = MlflowClient()
     client.set_model_version_tag(REGISTERED_MODEL, version.version,
-                                 "winner_accuracy", f"{accuracy['winner']:.6f}")
+                                 "recipe_backtest_winner_accuracy", f"{accuracy['winner']:.6f}")
     client.set_model_version_tag(REGISTERED_MODEL, version.version,
-                                 "outcome_accuracy", f"{accuracy['outcome']:.6f}")
+                                 "recipe_backtest_outcome_accuracy", f"{accuracy['outcome']:.6f}")
     client.set_model_version_tag(REGISTERED_MODEL, version.version,
                                  "feature_version", FEATURE_VERSION)
+    client.set_model_version_tag(REGISTERED_MODEL, version.version,
+                                 "bundle_version", manifest["version"])
     return version
 
 
-def get_champion_accuracy(client: MlflowClient) -> float:
-    """Winner accuracy of the current champion, or 0.0 if there is none yet."""
-    try:
-        mv = client.get_model_version_by_alias(REGISTERED_MODEL, CHAMPION_ALIAS)
-    except Exception:
-        return 0.0
-    return float(mv.tags.get("winner_accuracy", 0.0))
-
-
-def promote(client: MlflowClient, version: str, accuracy: dict,
-            nn_onnx_path: str, xgb_onnx_path: str, scaler_dict: dict,
-            model_version_number: int):
-    """Make ``version`` the champion and sync its artifacts to the serving path."""
-    client.set_registered_model_alias(REGISTERED_MODEL, CHAMPION_ALIAS, version)
-    sync_to_serving(nn_onnx_path, xgb_onnx_path, scaler_dict,
-                    model_version_number, accuracy["winner"])
-
-
-def sync_to_serving(nn_onnx_path, xgb_onnx_path, scaler_dict, version, winner_accuracy):
-    """Copy the champion's ONNX models + scaler to gs://<bucket>/production/.
-
-    This is the serving contract the Go backend reads at startup. Files are
-    already exported locally by the training run, so this is a pure upload.
-    """
-    from datetime import date
-
+def publish_models(bundle_dir, manifest):
+    """Publish a complete candidate under a unique run-specific prefix."""
     from google.cloud import storage
 
+    bundle_dir = Path(bundle_dir)
+    version = manifest.get("version", "")
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", version):
+        raise ValueError("invalid bundle version")
+    expected = [f"nn_seed{seed}.onnx" for seed in (7, 42, 43, 44)]
+    models = manifest.get("models", [])
+    if (manifest.get("feature_version") != FEATURE_VERSION
+            or manifest.get("saved_order") != FINAL_FEATURES
+            or [model.get("file") for model in models] != expected
+            or any(model.get("kind") != "nn" or model.get("weight") != 0.25 for model in models)):
+        raise ValueError("invalid four-network serving contract")
+    for name in expected + ["scaler_params.json"]:
+        if not (bundle_dir / name).is_file():
+            raise ValueError(f"missing bundle file: {name}")
+    with (bundle_dir / "scaler_params.json").open() as f:
+        scaler = json.load(f)
+    if (scaler.get("feature_version") != FEATURE_VERSION
+            or scaler.get("saved_order") != FINAL_FEATURES):
+        raise ValueError("bundle/scaler feature contracts differ")
+    prefix = f"{SERVING_PREFIX.rstrip('/')}/{version}"
     bucket = storage.Client().bucket(SERVING_BUCKET)
-    bucket.blob(f"{SERVING_PREFIX}/nn_model.onnx").upload_from_filename(nn_onnx_path)
-    bucket.blob(f"{SERVING_PREFIX}/xgb_model.onnx").upload_from_filename(xgb_onnx_path)
-    bucket.blob(f"{SERVING_PREFIX}/scaler_params.json").upload_from_string(
-        json.dumps(scaler_dict)
+    for spec in manifest["models"]:
+        bucket.blob(f"{prefix}/{spec['file']}").upload_from_filename(
+            str(bundle_dir / spec["file"]), if_generation_match=0,
+        )
+    bucket.blob(f"{prefix}/scaler_params.json").upload_from_filename(
+        str(bundle_dir / "scaler_params.json"), if_generation_match=0,
     )
-    bucket.blob(f"{SERVING_PREFIX}/version.json").upload_from_string(
-        json.dumps({
-            "version": version,
-            "winner_accuracy": winner_accuracy,
-            "feature_version": scaler_dict.get("feature_version", FEATURE_VERSION),
-            "trained_at": str(date.today()),
-        })
+    bucket.blob(f"{prefix}/version.json").upload_from_string(
+        json.dumps({"version": manifest["version"],
+                    "feature_version": manifest["feature_version"]}),
+        content_type="application/json", if_generation_match=0,
     )
+    return prefix

@@ -11,7 +11,14 @@ import numpy as np
 import pandas as pd
 
 
-FEATURE_VERSION = "pit-v2"
+FEATURE_VERSION = "pit-v3"
+
+FINISH_STATE_FIELDS = (
+    "KDLandedPer15", "KDAbsorbedPer15",
+    "RecentKDLandedPer15", "RecentKDAbsorbedPer15", "KDHistoryFights",
+    "ControlForShare", "ControlAgainstShare",
+    "RecentControlForShare", "RecentControlAgainstShare", "ControlHistoryFights",
+)
 
 FINAL_FEATURES = [
     "RedWinPct", "BlueWinPct", "WinPctDif", "RedKoPct", "BlueKoPct", "KoPctDif",
@@ -42,6 +49,16 @@ FINAL_FEATURES = [
     "IsLightHeavyweight", "IsHeavyweight", "IsStrawweight", "IsCatchweight", "IsOpenweight",
     "RedOrthodox", "BlueOrthodox", "RedSouthpaw", "BlueSouthpaw", "RedSwitch", "BlueSwitch",
     "SameStance", "OppositeStance",
+    "RedKDLandedPer15", "BlueKDLandedPer15",
+    "RedKDAbsorbedPer15", "BlueKDAbsorbedPer15",
+    "RedRecentKDLandedPer15", "BlueRecentKDLandedPer15",
+    "RedRecentKDAbsorbedPer15", "BlueRecentKDAbsorbedPer15",
+    "RedKDHistoryFights", "BlueKDHistoryFights",
+    "RedControlForShare", "BlueControlForShare",
+    "RedControlAgainstShare", "BlueControlAgainstShare",
+    "RedRecentControlForShare", "BlueRecentControlForShare",
+    "RedRecentControlAgainstShare", "BlueRecentControlAgainstShare",
+    "RedControlHistoryFights", "BlueControlHistoryFights",
 ]
 
 _NUMERIC = {
@@ -88,11 +105,72 @@ def _new_state():
         "td_attempted_against": 0.0, "sub_att": 0.0, "sig_absorbed": 0.0,
         "sig_attempted_against": 0.0, "total_rounds": 0.0, "fights": 0,
         "last_fight_date": None, "history": [],
+        "kd_for": 0.0, "kd_against": 0.0, "kd_seconds": 0.0,
+        "kd_recent": [], "kd_fights": 0,
+        "control_for": 0.0, "control_against": 0.0,
+        "control_seconds": 0.0, "control_recent": [], "control_fights": 0,
     }
 
 
 def _ratio(numerator, denominator, default=0.0):
     return numerator / denominator if denominator else default
+
+
+def _finish_detail_snapshot(state):
+    kd_recent = state["kd_recent"][-5:]
+    control_recent = state["control_recent"][-5:]
+    kd_time = sum(item[2] for item in kd_recent)
+    control_time = sum(item[2] for item in control_recent)
+    return {
+        "KDLandedPer15": _ratio(state["kd_for"] * 900, state["kd_seconds"]),
+        "KDAbsorbedPer15": _ratio(state["kd_against"] * 900, state["kd_seconds"]),
+        "RecentKDLandedPer15": _ratio(
+            sum(item[0] for item in kd_recent) * 900, kd_time,
+        ),
+        "RecentKDAbsorbedPer15": _ratio(
+            sum(item[1] for item in kd_recent) * 900, kd_time,
+        ),
+        "KDHistoryFights": state["kd_fights"],
+        "ControlForShare": _ratio(state["control_for"], state["control_seconds"]),
+        "ControlAgainstShare": _ratio(state["control_against"], state["control_seconds"]),
+        "RecentControlForShare": _ratio(
+            sum(item[0] for item in control_recent), control_time,
+        ),
+        "RecentControlAgainstShare": _ratio(
+            sum(item[1] for item in control_recent), control_time,
+        ),
+        "ControlHistoryFights": state["control_fights"],
+    }
+
+
+def _apply_finish_detail(red, blue, row):
+    """Use completed-bout detail only after all event snapshots are taken."""
+    seconds = _number(row.get("MatchFightTime"), None)
+    if seconds is None or seconds <= 0:
+        return
+    red_kd = _number(row.get("RedMatchKD"), None)
+    blue_kd = _number(row.get("BlueMatchKD"), None)
+    if red_kd is not None and blue_kd is not None and red_kd >= 0 and blue_kd >= 0:
+        for state, own, against in (
+            (red, red_kd, blue_kd), (blue, blue_kd, red_kd),
+        ):
+            state["kd_for"] += own
+            state["kd_against"] += against
+            state["kd_seconds"] += seconds
+            state["kd_recent"].append((own, against, seconds))
+            state["kd_fights"] += 1
+    red_control = _number(row.get("RedMatchControlTime"), None)
+    blue_control = _number(row.get("BlueMatchControlTime"), None)
+    if (red_control is not None and blue_control is not None
+            and 0 <= red_control <= seconds and 0 <= blue_control <= seconds):
+        for state, own, against in (
+            (red, red_control, blue_control), (blue, blue_control, red_control),
+        ):
+            state["control_for"] += own
+            state["control_against"] += against
+            state["control_seconds"] += seconds
+            state["control_recent"].append((own, against, seconds))
+            state["control_fights"] += 1
 
 
 def _recent_snapshot(state, window=5):
@@ -159,6 +237,7 @@ def _snapshot(state):
         "LastFightDate": state["last_fight_date"],
     }
     snapshot.update(_recent_snapshot(state))
+    snapshot.update(_finish_detail_snapshot(state))
     return snapshot
 
 
@@ -214,9 +293,18 @@ def _detail_complete(row):
     return all(pd.notna(row.get(column)) for column in required)
 
 
+def _completed_bout(row):
+    winner = str(row.get("Winner") or "").strip()
+    seconds = _number(row.get("MatchFightTime"), 0.0)
+    return winner in {"Red", "Blue", "Draw", "No Contest"} or seconds > 0
+
+
 def _apply_bout(state_by_fighter, row, pre_elos):
+    if not _completed_bout(row):
+        return
     red_name, blue_name = row["RedFighter"], row["BlueFighter"]
     red, blue = state_by_fighter[red_name], state_by_fighter[blue_name]
+    _apply_finish_detail(red, blue, row)
     winner = str(row.get("Winner") or "").strip()
     kind = _finish_kind(row.get("Finish"))
 
@@ -421,6 +509,12 @@ def _build(data, return_states=False):
     missing = required - set(df.columns)
     if missing:
         raise ValueError(f"missing required fight columns: {sorted(missing)}")
+    # UFCStats has used both spellings for this fighter. Preserve the raw
+    # ufc_master rows while combining their point-in-time fight history.
+    for side in ("Red", "Blue"):
+        df[f"{side}Fighter"] = df[f"{side}Fighter"].replace(
+            {"Waldo Cortes-Acosta": "Waldo Cortes Acosta"}
+        )
     df["_event_date"] = pd.to_datetime(df["Date"].astype(str).str.replace("/ ", "/", regex=False), format="mixed", errors="coerce")
     if df["_event_date"].isna().any():
         raise ValueError("one or more fight dates could not be parsed")
@@ -447,6 +541,7 @@ def _build(data, return_states=False):
             out["event_key"] = row["_event_key"]
             out["feature_version"] = FEATURE_VERSION
             out["raw_detail_complete"] = _detail_complete(row)
+            out["_completed"] = _completed_bout(row)
             out["eligible"] = out["categorical_outcome"] is not None
             result_rows.append(out)
 
@@ -473,7 +568,9 @@ def build_current_fighter_states(data, feature_frame=None, states=None):
         feature_frame, states = _build(data, return_states=True)
     if feature_frame.empty:
         return pd.DataFrame()
-    latest = feature_frame.sort_values(["_event_date", "_source_order"], ascending=[False, False])
+    latest = feature_frame[feature_frame["_completed"]].sort_values(
+        ["_event_date", "_source_order"], ascending=[False, False],
+    )
     seen = set()
     rows = []
     for _, row in latest.iterrows():
@@ -506,6 +603,7 @@ def build_current_fighter_states(data, feature_frame=None, states=None):
                 "RecentSigStrPct": snap["RecentSigStrPct"], "RecentTDLanded": snap["RecentTDLanded"],
                 "RecentTDDefense": snap["RecentTDDefense"], "RecentSubAtt": snap["RecentSubAtt"],
                 "RecentFinishPct": snap["RecentFinishPct"], "RecentFightTime": snap["RecentFightTime"],
+                **{key: snap[key] for key in FINISH_STATE_FIELDS},
                 "LastFightDate": snap["LastFightDate"].isoformat() if snap["LastFightDate"] else None,
                 "WeightClass": row.get("WeightClass") or "Unknown", "Gender": row.get("Gender") or "UNKNOWN",
                 "FeatureVersion": FEATURE_VERSION,
