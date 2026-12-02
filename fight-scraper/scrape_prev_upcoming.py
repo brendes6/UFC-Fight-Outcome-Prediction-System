@@ -10,7 +10,7 @@ from datetime import date
 is_upcoming = False
 is_most_recent = True
 import time
-from scrape_util import get_text_helper, normalize_fighter_tag, parse_height_cm
+from scrape_util import get_text_helper, latest_completed_event_url, normalize_fighter_tag, parse_height_cm
 from fight_detail_stats import parse_fight_detail_stats
 
 
@@ -29,19 +29,7 @@ def scrape_previous_fights():
     ufc_events_url = 'http://ufcstats.com/statistics/events/completed'
     html = get_text_helper(ufc_events_url, scraper_session)
 
-    bs = BeautifulSoup(html, "html.parser")
-    rows = bs.find_all("a", href=True)
-    url = ""
-    count = 0
-
-    for row in rows:
-        href = row['href']
-
-        if "event-details" in href:
-            count += 1
-            if count == 2:
-                url = href
-                break
+    url = latest_completed_event_url(html)
     
     current_script_dir = os.path.dirname(os.path.abspath(__file__))
 
