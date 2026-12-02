@@ -94,7 +94,7 @@ def parse_fight_detail_stats(html):
         raise ValueError("UFCStats returned a browser challenge")
     soup = BeautifulSoup(html, "html.parser")
     for table in soup.select("table.b-fight-details__table"):
-        rows = table.select("tbody tr")
+        rows = [row for row in table.select("tbody tr") if row.find("td", recursive=False)]
         if not rows:
             continue
         cells = rows[0].find_all("td", recursive=False)

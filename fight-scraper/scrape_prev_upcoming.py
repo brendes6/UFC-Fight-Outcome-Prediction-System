@@ -10,7 +10,7 @@ from datetime import date
 is_upcoming = False
 is_most_recent = True
 import time
-from scrape_util import get_text_helper, latest_completed_event_url, normalize_fighter_tag, parse_height_cm
+from scrape_util import fighter_history_stats, fighter_profile_stats, get_text_helper, latest_completed_event_url, normalize_fighter_tag, parse_height_cm
 from fight_detail_stats import parse_fight_detail_stats
 
 
@@ -243,7 +243,7 @@ def scrape_previous_fights():
                 #There are 2 paragraphs here.  One with the finish.  The other with the 
                 temp_finish_list = t.find_all('p')
                 finish_list.append(temp_finish_list[0].get_text().strip())
-                finish_details_list.append(temp_finish_list[1].get_text().strip())
+                finish_details_list.append(temp_finish_list[1].get_text().strip() if len(temp_finish_list) > 1 else '')
             count = count+1
 
         finish_round_list = []
@@ -350,420 +350,38 @@ def scrape_previous_fights():
         
         
         
-        blue_results_raw = blue_soup.find_all('i',{'class':'b-flag__text'})
-        blue_rounds_raw = blue_soup.find_all('p', {'class':'b-fight-details__table-text'})
-        blue_rounds_raw = blue_soup.find_all('tr', {'class':'b-fight-details__table-row'})
-        blue_round_count = 0
-        for row_temp in blue_rounds_raw:
-            pos_dates = row_temp.find_all('p', {'class': 'b-fight-details__table-text'})
-            if len(pos_dates) > 16:
-                pos_date = (pos_dates[12].get_text().strip())
-                event_date_parsed = parse(formatted_date)
-                fight_date_parsed = parse(pos_date)
-                if fight_date_parsed <= event_date_parsed:
-                    blue_round_count = blue_round_count + int(pos_dates[15].get_text().strip())
-
-        
-        blue_total_rounds.append(blue_round_count)
-        dates_list = []
-        dates_list_red = []
-        blue_fight_dates_raw = blue_soup.find_all('tr', {'class':'b-fight-details__table-row'})
-        for row_temp in blue_fight_dates_raw:
-            pos_dates = row_temp.find_all('p', {'class': 'b-fight-details__table-text'})
-            if len(pos_dates) > 16:
-                dates_list.append(pos_dates[12].get_text().strip())
-
-        title_bout_count = 0
-        
-        title_bout_count = str(blue_soup).count('belt.png')
-        if(df.iloc[z]['TitleBout']):
-            title_bout_count -= 1
-        blue_title_bouts.append(title_bout_count)
-            
-
-        # Determine win type
-        temp_count = 0
-        for b in blue_rounds_raw:
-            temp_count+=1
-        
-        temp_count=0
-        dec_maj_count = 0
-        dec_split_count = 0
-        dec_un_count = 0
-        ko_count = 0
-        sub_count = 0
-        win_flag = False #Set to true when we have a win
-
-        for row_temp in blue_rounds_raw:
-            cols_method = row_temp.find_all('p', {'class': 'b-fight-details__table-text'})
-            if len(cols_method) > 16:
-                pos_date = (cols_method[12].get_text().strip())
-                event_date_parsed = parse(formatted_date)
-                fight_date_parsed = parse(pos_date)
-                if fight_date_parsed <= event_date_parsed:
-
-
-                    b = (cols_method[13])
-                    pos_flag = (cols_method[0].get_text().strip())
-                    if(pos_flag) == 'win':
-                        win_flag = True
-                    else:
-                        win_flag = False
-                #Now we are going to look at the win_flag.  If it's
-                #true we can tally the method
-                    if (win_flag == True):
-                        if(b.get_text().strip())=='M-DEC':
-                            dec_maj_count += 1
-                        elif(b.get_text().strip())=='S-DEC':
-                            dec_split_count +=1
-                        elif(b.get_text().strip())=='U-DEC':
-                            dec_un_count += 1
-                        elif(b.get_text().strip())=='KO/TKO':
-                            ko_count += 1
-                        elif(b.get_text().strip())=='SUB':
-                            sub_count += 1
-                        
-            temp_count+=1
-        
-        blue_total_maj_dec.append(dec_maj_count)
-        blue_total_split_dec.append(dec_split_count)    
-        blue_total_un_dec.append(dec_un_count)
-        blue_total_ko.append(ko_count)
-        blue_total_sub.append(sub_count)
-
-        # Get win/loss streaks
-        win_streak = 0
-        lose_streak =0
-        draw_count=0
-        end_streak = False #Set to true when the streak is over
-        longest_win_streak = 0
-        temp_win_streak = 0
-        total_losses=0
-        total_wins=0
-        for r in blue_results_raw:
-            r=r.get_text()
-            if r != 'next':
-                d = dates_list.pop(0)
-                event_date_parsed = parse(formatted_date)
-                fight_date_parsed = parse(d)
-                if fight_date_parsed <= event_date_parsed:
-                    if r=='draw':
-                        draw_count+=1        
-                    if end_streak == False:
-                        if r=='next': #Usually the first line.  Just skip
-                            pass
-                        elif r=='win':
-                            if (win_streak>0):
-                                win_streak+=1
-                            elif(win_streak==0 and lose_streak==0):
-                                win_streak+=1
-                            else:
-                                end_streak = True
-                        elif r=='loss':
-                            if (lose_streak>0):
-                                lose_streak+=1
-                            elif(win_streak==0 and lose_streak==0):
-                                lose_streak+=1
-                            else:
-                                end_streak=True
-                    b = r
-                    if b=='draw':
-                        if temp_win_streak > longest_win_streak:
-                            longest_win_streak = temp_win_streak
-                        temp_win_streak = 0
-                    if b=='win':
-                        temp_win_streak += 1
-                        total_wins+=1
-                    elif b=='loss':
-                        temp_win_streak = 0
-                        total_losses+=1
-                    if temp_win_streak > longest_win_streak:
-                        longest_win_streak = temp_win_streak
-
-
-        blue_fighter_win_streak.append(win_streak)
-        blue_fighter_lose_streak.append(lose_streak)
-        blue_draw_list.append(draw_count)
-        blue_fighter_longest_win_streak.append(longest_win_streak)
-        blue_total_losses.append(total_losses)
-        blue_total_wins.append(total_wins)
         if did_red_lose_list[z]:
-            r_fighter_file=open(os.path.join(current_script_dir, f'fighter_pages/b{z}.html'), "r")
+            r_fighter_file = open(os.path.join(current_script_dir, f'fighter_pages/b{z}.html'), "r")
         else:
-            r_fighter_file=open(os.path.join(current_script_dir, f'fighter_pages/r{z}.html'), "r")
-            
-        red_soup=BeautifulSoup(r_fighter_file.read(), 'html.parser')
-        red_results_raw = red_soup.find_all('i',{'class':'b-flag__text'})
-        red_rounds_raw = red_soup.find_all('p', {'class':'b-fight-details__table-text'})
-    
-        # Get total rounds fought
-        red_rounds_raw = red_soup.find_all('tr', {'class':'b-fight-details__table-row'})
-        red_round_count = 0
-        for row_temp in red_rounds_raw:
-            pos_dates = row_temp.find_all('p', {'class': 'b-fight-details__table-text'})
-            if len(pos_dates) > 16:
-                pos_date = (pos_dates[12].get_text().strip())
-                event_date_parsed = parse(formatted_date)
-                fight_date_parsed = parse(pos_date)
-                if fight_date_parsed <= event_date_parsed:
-                    red_round_count = red_round_count + int(pos_dates[15].get_text().strip())
+            r_fighter_file = open(os.path.join(current_script_dir, f'fighter_pages/r{z}.html'), "r")
+        red_soup = BeautifulSoup(r_fighter_file.read(), 'html.parser')
 
-        
-        red_total_rounds.append(red_round_count)
+        for soup, targets in (
+            (blue_soup, (blue_total_rounds, blue_title_bouts, blue_total_wins, blue_total_losses,
+                         blue_draw_list, blue_total_ko, blue_total_sub, blue_total_maj_dec,
+                         blue_total_split_dec, blue_total_un_dec, blue_fighter_win_streak,
+                         blue_fighter_lose_streak, blue_fighter_longest_win_streak)),
+            (red_soup, (red_total_rounds, red_title_bouts, red_total_wins, red_total_losses,
+                        red_draw_list, red_total_ko, red_total_sub, red_total_maj_dec,
+                        red_total_split_dec, red_total_un_dec, red_fighter_win_streak,
+                        red_fighter_lose_streak, red_fighter_longest_win_streak)),
+        ):
+            history = fighter_history_stats(soup, date_datetime.date(), bool(df.iloc[z]['TitleBout']))
+            for target, key in zip(targets, ("rounds", "title_bouts", "wins", "losses", "draws",
+                                              "ko", "sub", "maj", "split", "unanimous",
+                                              "win_streak", "lose_streak", "longest_win_streak")):
+                target.append(history[key])
 
-        red_fight_dates_raw = red_soup.find_all('tr', {'class':'b-fight-details__table-row'})
-        for row_temp in red_fight_dates_raw:
-            pos_dates = row_temp.find_all('p', {'class': 'b-fight-details__table-text'})
-            if len(pos_dates) > 16:
-                dates_list_red.append(pos_dates[12].get_text().strip())
-
-        
-
-        title_bout_count = 0
-        
-        title_bout_count = str(red_soup).count('belt.png')
-        if(df.iloc[z]['TitleBout']):
-            title_bout_count -= 1
-        red_title_bouts.append(title_bout_count)    
-        
-        temp_count = 0
-        
-        temp_count=0
-        dec_maj_count = 0
-        dec_split_count = 0
-        dec_un_count = 0
-        ko_count = 0
-        sub_count = 0
-        win_flag = False #Set to true when we have a win
-        
-        for row_temp in red_rounds_raw:
-            cols_method = row_temp.find_all('p', {'class': 'b-fight-details__table-text'})
-            if len(cols_method) > 16:
-                pos_date = (cols_method[12].get_text().strip())
-                event_date_parsed = parse(formatted_date)
-                fight_date_parsed = parse(pos_date)
-                if fight_date_parsed <= event_date_parsed:
-
-
-                    b = (cols_method[13])
-                    pos_flag = (cols_method[0].get_text().strip())
-                    if(pos_flag) == 'win':
-                        win_flag = True
-                    else:
-                        win_flag = False
-                    
-                    if (win_flag == True):
-                        if(b.get_text().strip())=='M-DEC':
-                            dec_maj_count += 1
-                        elif(b.get_text().strip())=='S-DEC':
-                            dec_split_count +=1
-                        elif(b.get_text().strip())=='U-DEC':
-                            dec_un_count += 1
-                        elif(b.get_text().strip())=='KO/TKO':
-                            ko_count += 1
-                        elif(b.get_text().strip())=='SUB':
-                            sub_count += 1
-                        
-            temp_count+=1
-        
-        red_total_maj_dec.append(dec_maj_count)
-        red_total_split_dec.append(dec_split_count)    
-        red_total_un_dec.append(dec_un_count)
-        red_total_ko.append(ko_count)
-        red_total_sub.append(sub_count)
-
-        win_streak = 0
-        lose_streak =0
-        draw_count=0
-        longest_win_streak = 0
-        temp_win_streak = 0
-        total_losses = 0 
-        total_wins = 0
-        end_streak = False #Set to true when the streak is over
-        for r in red_results_raw:
-            r=r.get_text()
-            if r != 'next':
-                d = dates_list_red.pop(0)
-                event_date_parsed = parse(formatted_date)
-                fight_date_parsed = parse(d)
-                if fight_date_parsed <= event_date_parsed:
-                    if r=='draw':
-                        draw_count+=1        
-                    if end_streak == False:
-                        if r=='next': #Usually the first line.  Just skip
-                            pass
-                        elif r=='win':
-                            if (win_streak>0):
-                                win_streak+=1
-                            elif(win_streak==0 and lose_streak==0):
-                                win_streak+=1
-                            else:
-                                end_streak = True
-                        elif r=='loss':
-                            if (lose_streak>0):
-                                lose_streak+=1
-                            elif(win_streak==0 and lose_streak==0):
-                                lose_streak+=1
-                            else:
-                                end_streak=True
-                    b = r
-                    if b=='draw':
-                        if temp_win_streak > longest_win_streak:
-                            longest_win_streak = temp_win_streak
-                        temp_win_streak = 0
-                    if b=='win':
-                        temp_win_streak += 1
-                        total_wins+=1
-                    elif b=='loss':
-                        temp_win_streak = 0
-                        total_losses+=1
-                    if temp_win_streak > longest_win_streak:
-                        longest_win_streak = temp_win_streak
-                        
-        red_fighter_win_streak.append(win_streak)
-        red_fighter_lose_streak.append(lose_streak)
-        red_draw_list.append(draw_count)
-        red_fighter_longest_win_streak.append(longest_win_streak)
-        red_total_losses.append(total_losses)
-        red_total_wins.append(total_wins)
-
-        blue_strikes_raw = blue_soup.find_all('li',
-                                {'class':'b-list__box-list-item b-list__box-list-item_type_block'})
-
-        red_strikes_raw = red_soup.find_all('li',
-                                {'class':'b-list__box-list-item b-list__box-list-item_type_block'})
-
-        s_count = 0
-        for s in blue_strikes_raw:
-            if s_count == 5:
-                blue_strikes = str(s)
-                blue_strikes = blue_strikes.split('</i>')
-                blue_strikes = blue_strikes[1]
-                blue_strikes = blue_strikes[:-5]
-                blue_strikes=blue_strikes.strip()
-                blue_strike_list.append(blue_strikes)
-            if s_count == 6:
-                blue_str_acc = str(s)
-                blue_str_acc = blue_str_acc.split('</i>')
-                blue_str_acc = blue_str_acc[1]
-                blue_str_acc = blue_str_acc[:-5]
-                blue_str_acc=blue_str_acc.strip()
-                blue_strike_acc_list.append('.'+blue_str_acc[:-1])
-            else:
-
-                isolate_stat = str(s)
-                isolate_stat = isolate_stat.split('</i>')
-                isolate_stat = isolate_stat[1]
-                isolate_stat = isolate_stat[:-5]
-                isolate_stat = isolate_stat.strip()
-                if s_count == 13:
-                    sub_list.append(isolate_stat)
-                if s_count == 10:
-                    td_list.append(isolate_stat)
-                if s_count == 11:   #td_accuracy
-                    #We need to remove the percent sign
-                    isolate_stat = isolate_stat[:-1]
-                    #We need to convert to decimal
-                    isolate_stat = float(isolate_stat) / 100
-                    td_acc_list.append(isolate_stat)
-                if s_count ==3:
-                    #Stance
-                    stance_list.append(isolate_stat)
-                if s_count == 0:
-                    #Height
-                    height_in_cm = parse_height_cm(isolate_stat)
-                    height_list.append(height_in_cm)
-                if s_count == 2:
-                    #Reach
-                    isolate_stat = isolate_stat.replace('"', '')
-                    if isolate_stat == ('--'):
-                        reach_in_cm = height_in_cm
-                    else:
-                        reach_in_cm = int(isolate_stat) * 2.54
-
-                    reach_list.append(reach_in_cm)
-                if s_count == 1:
-                    isolate_stat = isolate_stat.replace(" lbs.", '')
-                    weight_list.append(isolate_stat)
-                if s_count == 4:
-                    #Age
-
-                    if isolate_stat == '--':
-                        age = 30
-                    else:
-                        birth_date = datetime.strptime(isolate_stat, "%b %d, %Y")
-                        age = date_datetime.year - birth_date.year - ((date_datetime.month, date_datetime.day) < (birth_date.month, birth_date.day))
-                    
-                    blue_age_list.append(age)
-
-            s_count+=1
-
-        s_count = 0
-        for s in red_strikes_raw:
-            if s_count == 5:
-                red_strikes = str(s)
-                red_strikes = red_strikes.split('</i>')
-                red_strikes = red_strikes[1]
-                #There is a tag at the end we need to strip
-                red_strikes = red_strikes[:-5]
-                red_strikes=red_strikes.strip()
-                red_strike_list.append(red_strikes)
-            if s_count == 6:
-                red_str_acc = str(s)
-                red_str_acc = red_str_acc.split('</i>')
-                red_str_acc = red_str_acc[1]
-                #There is a tag at the end we need to strip
-                red_str_acc = red_str_acc[:-5]
-                red_str_acc=red_str_acc.strip()
-                red_strike_acc_list.append('.'+red_str_acc[:-1])
-            else:
-                #I think we can get the value without caring too
-                #much what it is..... This should save some coding
-                isolate_stat = str(s)
-                isolate_stat = isolate_stat.split('</i>')
-                isolate_stat = isolate_stat[1]
-                isolate_stat = isolate_stat[:-5]
-                isolate_stat = isolate_stat.strip()
-                if s_count == 13:
-                    red_sub_list.append(isolate_stat)
-                if s_count == 10:
-                    red_td_list.append(isolate_stat)
-                if s_count == 11:   #td_accuracy
-                    #We need to remove the percent sign
-                    isolate_stat = isolate_stat[:-1]
-                    #We need to convert to decimal
-                    isolate_stat = float(isolate_stat) / 100
-                    red_td_acc_list.append(isolate_stat)
-                if s_count ==3:
-                    #Stance
-                    red_stance_list.append(isolate_stat)
-                if s_count == 0:
-                    height_in_cm = parse_height_cm(isolate_stat)
-
-                    red_height_list.append(height_in_cm)
-                if s_count == 2:
-                    #Reach
-                    isolate_stat = isolate_stat.replace('"', '')
-                    if isolate_stat == '--':
-                        reach_in_cm = height_in_cm
-                    else:
-                        reach_in_cm = int(isolate_stat) * 2.54
-                    red_reach_list.append(reach_in_cm)
-                if s_count == 1:
-                    #weight
-                    isolate_stat = isolate_stat.replace(" lbs.", '')
-                    red_weight_list.append(isolate_stat)
-                if s_count == 4:
-                    #Age
-                    if isolate_stat == '--':
-                        age = 30
-                    else:
-                        birth_date = datetime.strptime(isolate_stat, "%b %d, %Y")
-                        age = date_datetime.year - birth_date.year - ((date_datetime.month, date_datetime.day) < (birth_date.month, birth_date.day))
-                    red_age_list.append(age)
-
-
-            s_count+=1
+        for soup, targets in (
+            (blue_soup, (height_list, reach_list, weight_list, stance_list, blue_age_list,
+                         blue_strike_list, blue_strike_acc_list, td_list, td_acc_list, sub_list)),
+            (red_soup, (red_height_list, red_reach_list, red_weight_list, red_stance_list, red_age_list,
+                        red_strike_list, red_strike_acc_list, red_td_list, red_td_acc_list, red_sub_list)),
+        ):
+            profile = fighter_profile_stats(soup, date_datetime.date())
+            for target, key in zip(targets, ("height", "reach", "weight", "stance", "age",
+                                              "strikes", "strike_acc", "td", "td_acc", "sub")):
+                target.append(profile[key])
 
     # Add all scraped info back to dataframe
 
@@ -1026,13 +644,13 @@ def scrape_upcoming_fights():
     # Get date
     for r in i_rows:
         text = r.text.split()
-        if text[0] == "Date:":
+        if text and text[0] == "Date:":
             key = text[1][:3] + "_" + text[2][:-1] + "_" + text[3][2:]
 
     # Get list of fighters
     for row in rows:
         if row.has_attr("class"):
-            if row["class"][0] == "b-link" and row.get('href', None):
+            if row["class"][0] == "b-link" and 'fighter-details/' in row.get('href', ''):
                 if i % 2 == 0:
                     red_fighters.append(row.text.strip())
                     red_tags.append(normalize_fighter_tag(row.text))

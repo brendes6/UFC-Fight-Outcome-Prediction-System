@@ -17,7 +17,7 @@ def test_parser_preserves_landed_attempted_pairs_and_sums_totals():
     html = (
         '<div class="b-fight-details__text-item"><i>Round:</i> 2</div>'
         '<div class="b-fight-details__text-item"><i>Time:</i> 1:30</div>'
-        '<table class="b-fight-details__table"><tbody><tr>'
+        '<table class="b-fight-details__table"><tbody><tr><th>Round 1</th></tr></tbody><tbody><tr>'
         + "".join(f"<td>{cell}</td>" for cell in cells)
         + "</tr></tbody></table>"
     )
